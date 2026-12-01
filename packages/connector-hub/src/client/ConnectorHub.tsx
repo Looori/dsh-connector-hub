@@ -442,7 +442,7 @@ function MineRow(props: MineRowProps): ReactNode {
     <article style={styles.row} data-testid={`mine-row-${connector.id}`}>
       <DisclosureRow
         icon={catalogItem
-          ? <ConnectorIcon connector={catalogItem} resolveText={resolveText} size={30} />
+          ? <img src={catalogItem.icon} alt="" style={styles.rowIcon} />
           : <span style={styles.fallbackIcon} aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>}
         title={name}
         open={props.open}
@@ -1032,6 +1032,9 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+// Match the DisclosureRow leading slot as the DSH text size changes.
+const rowIconSize = 'calc(16px + var(--dsh-content-font-delta, 0px))'
+
 const styles = {
   page: { padding: 20, display: 'flex', flexDirection: 'column', gap: 16, color: 'var(--dsw-alias-label-primary)' },
   banner: { border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 10, padding: '10px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, color: 'var(--dsw-alias-label-secondary)' },
@@ -1050,6 +1053,7 @@ const styles = {
   hint: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 12 },
   list: { display: 'flex', flexDirection: 'column', gap: 10 },
   row: { border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 10, padding: '4px 10px' },
+  rowIcon: { width: rowIconSize, height: rowIconSize, display: 'block', objectFit: 'contain' },
   rowSummary: { display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   rowActions: { display: 'inline-flex', alignItems: 'center', gap: 6 },
   details: { margin: '8px 0 12px', display: 'grid', gridTemplateColumns: 'max-content minmax(0, 1fr)', gap: '8px 16px', color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' },
@@ -1058,7 +1062,12 @@ const styles = {
   empty: { minHeight: 220, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, color: 'var(--dsw-alias-label-secondary)' },
   muted: { color: 'var(--dsw-alias-label-secondary)', margin: 0 },
   error: { color: 'var(--dsw-alias-state-error-primary)', whiteSpace: 'pre-wrap' },
-  fallbackIcon: { width: 30, height: 30, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid var(--dsw-alias-border-l4)', borderRadius: 8 },
+  fallbackIcon: {
+    width: rowIconSize, height: rowIconSize, boxSizing: 'border-box',
+    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+    border: '1px solid var(--dsw-alias-border-l4)', borderRadius: 4,
+    fontSize: 'var(--dsh-content-font-size-secondary, 13px)', lineHeight: 1,
+  },
   form: { display: 'flex', flexDirection: 'column', gap: 10 },
   label: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13 },
   keyInput: { display: 'flex', alignItems: 'center', gap: 6 },

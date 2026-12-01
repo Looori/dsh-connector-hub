@@ -286,6 +286,21 @@ it('runs the API Key lifecycle through real DSH routes and the browser UI', { ti
     await row.waitFor()
     await row.getByText('Connected', { exact: true }).waitFor()
 
+    const disclosure = row.getByRole('button', { name: /^Mock API Key/ })
+    const iconBox = (await row.locator('img').boundingBox())!
+    const rowBox = (await disclosure.boundingBox())!
+    const titleBox = (await row.getByText('Mock API Key', { exact: true }).boundingBox())!
+    expect(iconBox.x).toBeGreaterThanOrEqual(rowBox.x)
+    expect(iconBox.y).toBeGreaterThanOrEqual(rowBox.y)
+    expect(iconBox.y + iconBox.height).toBeLessThanOrEqual(rowBox.y + rowBox.height)
+    expect(iconBox.x + iconBox.width).toBeLessThan(titleBox.x)
+
+    await disclosure.press('Enter')
+    const tool = row.getByText(toolName, { exact: true })
+    await tool.waitFor()
+    await disclosure.press('Enter')
+    await tool.waitFor({ state: 'hidden' })
+
     const probeResponse = page.waitForResponse(response =>
       response.url().includes('/api/connector-hub/probe') && response.request().method() === 'POST')
     await page.getByRole('button', { name: 'Actions: Mock API Key', exact: true }).click()
