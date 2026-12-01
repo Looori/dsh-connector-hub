@@ -7,6 +7,7 @@ import {
   parseConnectorConfig,
   type ConnectorConfig,
 } from '../shared/config'
+import { DEFAULT_ENTRY_PLACEMENT, isEntryPlacement, type EntryPlacement } from '../shared/entry-placement'
 
 interface FileFingerprint {
   mtimeMs: number
@@ -28,11 +29,27 @@ export interface ReloadResult {
 /** Versioned JSON storage shared by all DSH profiles. */
 export class ConnectorStore {
   readonly filePath: string
+  private readonly entryPlacementPath: string
   private queue: Promise<void> = Promise.resolve()
   private cache: CacheEntry | undefined
 
   constructor(dshHome: string) {
     this.filePath = resolve(dshHome, 'connector-hub', 'connectors.json')
+    this.entryPlacementPath = resolve(dshHome, 'connector-hub', 'entry-placement')
+  }
+
+  async readEntryPlacement(): Promise<EntryPlacement> {
+    try {
+      const value = (await readFile(this.entryPlacementPath, 'utf8')).trim()
+      return isEntryPlacement(value) ? value : DEFAULT_ENTRY_PLACEMENT
+    } catch (error) {
+      if (isErrorCode(error, 'ENOENT')) return DEFAULT_ENTRY_PLACEMENT
+      throw error
+    }
+  }
+
+  async writeEntryPlacement(placement: EntryPlacement): Promise<void> {
+    await writeAtomically(this.entryPlacementPath, `${placement}\n`)
   }
 
   /** Read and validate the current file, replacing the last valid snapshot only on success. */
@@ -118,29 +135,33 @@ export class ConnectorStore {
   }
 
   private async writeDisk(config: ConnectorConfig): Promise<void> {
-    await mkdir(dirname(this.filePath), { recursive: true })
-    const temporary = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`
-    try {
-      const handle = await open(temporary, 'wx', 0o600)
-      try {
-        await handle.writeFile(`${JSON.stringify(config, null, 2)}\n`, 'utf8')
-        await handle.sync()
-      } finally {
-        await handle.close()
-      }
-      await rename(temporary, this.filePath)
-      const fingerprint = await fingerprintFile(this.filePath)
-      if (fingerprint === null) throw new Error('connector config disappeared after atomic rename')
-      this.cache = { config: structuredClone(config), fingerprint }
-    } catch (error) {
-      await unlink(temporary).catch(() => {})
-      throw error
-    }
+    await writeAtomically(this.filePath, `${JSON.stringify(config, null, 2)}\n`)
+    const fingerprint = await fingerprintFile(this.filePath)
+    if (fingerprint === null) throw new Error('connector config disappeared after atomic rename')
+    this.cache = { config: structuredClone(config), fingerprint }
   }
 }
 
 export function createConnectorStore(dshHome: string): ConnectorStore {
   return new ConnectorStore(dshHome)
+}
+
+async function writeAtomically(path: string, contents: string): Promise<void> {
+  await mkdir(dirname(path), { recursive: true })
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
+  try {
+    const handle = await open(temporary, 'wx', 0o600)
+    try {
+      await handle.writeFile(contents, 'utf8')
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await rename(temporary, path)
+  } catch (error) {
+    await unlink(temporary).catch(() => {})
+    throw error
+  }
 }
 
 async function fingerprintFile(path: string): Promise<FileFingerprint | null> {

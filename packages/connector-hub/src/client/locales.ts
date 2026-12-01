@@ -1,5 +1,12 @@
 export const zh = {
   title: '连接器',
+  entryPlacement: '连接器入口位置',
+  entryPlugins: 'Plugins 页',
+  entrySidebar: '左侧导航栏',
+  entrySave: '保存',
+  entrySaving: '正在保存…',
+  entrySaved: '已保存',
+  entrySaveError: '保存失败，请重试。',
   tabsLabel: '连接器页面',
   mine: '我的',
   discover: '发现',
@@ -101,6 +108,13 @@ export const zh = {
 
 export const en: Record<keyof typeof zh, string> = {
   title: 'Connectors',
+  entryPlacement: 'Connector entry location',
+  entryPlugins: 'Plugins page',
+  entrySidebar: 'Left sidebar',
+  entrySave: 'Save',
+  entrySaving: 'Saving…',
+  entrySaved: 'Saved',
+  entrySaveError: 'Could not save. Please try again.',
   tabsLabel: 'Connector pages',
   mine: 'Yours',
   discover: 'Discover',

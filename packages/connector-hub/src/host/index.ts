@@ -51,7 +51,7 @@ export async function apply(ctx: Context, config: ConnectorHubConfig = {}): Prom
       await mounts?.dispose()
       await gateway.close()
     }, 'connector-hub: runtime')
-    ctx.inject(['connection'], scope => registerHostRoutes(scope, service))
+    ctx.inject(['connection'], scope => registerHostRoutes(scope, service, store))
   } catch (error) {
     await gateway.close()
     throw error

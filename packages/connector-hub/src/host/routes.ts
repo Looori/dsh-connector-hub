@@ -1,7 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { isEntryPlacement } from '../shared/entry-placement'
 import { OAuthFlowError } from './oauth'
 import { safeErrorMessage } from './redact'
 import { ConnectorHubError, type ConnectorHubService } from './service'
+import type { ConnectorStore } from './store'
 
 interface FetchRoute {
   path: string
@@ -16,12 +18,25 @@ interface ConnectionContext {
 }
 
 /** Register owner-only DSH routes; browser input can select catalog IDs but never upstream URLs. */
-export function registerHostRoutes(ctx: Context, service: ConnectorHubService): void {
+export function registerHostRoutes(
+  ctx: Context,
+  service: ConnectorHubService,
+  store: Pick<ConnectorStore, 'readEntryPlacement' | 'writeEntryPlacement'>,
+): void {
   const scope = ctx as unknown as ConnectionContext
   const routes: FetchRoute[] = [
     route('/api/connector-hub/catalog', 'GET', () => service.getCatalog()),
     route('/api/connector-hub/catalog-refresh', 'POST', () => service.refreshCatalog()),
     route('/api/connector-hub/connectors', 'GET', () => service.listConnectors()),
+    route('/api/connector-hub/entry-placement', 'GET', async () => ({
+      placement: await store.readEntryPlacement(),
+    })),
+    route('/api/connector-hub/set-entry-placement', 'POST', async request => {
+      const { placement } = await jsonBody(request, ['placement'])
+      if (!isEntryPlacement(placement)) throw new ConnectorHubError('Invalid connector entry placement')
+      await store.writeEntryPlacement(placement)
+      return { placement }
+    }),
     route('/api/connector-hub/api-key-connect', 'POST', async request => {
       const body = await jsonBody(request, ['id'], ['key', 'applyCatalogUpdate'])
       if (body.applyCatalogUpdate !== undefined && typeof body.applyCatalogUpdate !== 'boolean') {

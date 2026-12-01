@@ -21,6 +21,8 @@ Or install it from a terminal into a named profile (`web` is the profile name; u
 dsh plugin --profile web add dsh-connector-hub
 ```
 
+To move **Connectors** to the left sidebar, open **Plugins → dsh-connector-hub**, choose **Left sidebar** under **Connector entry location**, and select **Save**. The entry moves immediately, and DSH remembers the selection after restart.
+
 The catalog includes:
 
 | Connector | Authentication |

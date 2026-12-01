@@ -3,12 +3,14 @@ import { registerHostRoutes } from '../packages/connector-hub/src/host/routes'
 import { ConnectorHubError } from '../packages/connector-hub/src/host/service'
 
 describe('Host routes', () => {
-  it('registers the catalog, API Key and OAuth lifecycle endpoints', () => {
+  it('registers the catalog, entry placement, API Key and OAuth endpoints', () => {
     const { routes } = routeFixture()
     expect(routes.map(route => [route.path, route.methods[0]])).toEqual([
       ['/api/connector-hub/catalog', 'GET'],
       ['/api/connector-hub/catalog-refresh', 'POST'],
       ['/api/connector-hub/connectors', 'GET'],
+      ['/api/connector-hub/entry-placement', 'GET'],
+      ['/api/connector-hub/set-entry-placement', 'POST'],
       ['/api/connector-hub/api-key-connect', 'POST'],
       ['/api/connector-hub/oauth-start', 'POST'],
       ['/api/connector-hub/oauth-status', 'POST'],
@@ -19,6 +21,22 @@ describe('Host routes', () => {
       ['/api/connector-hub/remove', 'POST'],
     ])
     expect(routes.every(route => route.requestBody === 'buffered')).toBe(true)
+  })
+
+  it('reads and saves only supported connector entry locations', async () => {
+    const { routes, store } = routeFixture()
+    const get = routes.find(route => route.path.endsWith('/entry-placement'))
+    const post = routes.find(route => route.path.endsWith('/set-entry-placement'))
+    store.readEntryPlacement.mockResolvedValue('plugins')
+    expect(await (await get.fetch(new Request('http://localhost'))).json()).toEqual({ placement: 'plugins' })
+    const save = (body: object) => post.fetch(new Request('http://localhost', {
+      method: 'POST', body: JSON.stringify(body),
+    }))
+    expect((await save({ placement: 'more' })).status).toBe(400)
+    expect((await save({ placement: 'sidebar', extra: true })).status).toBe(400)
+    expect(store.writeEntryPlacement).not.toHaveBeenCalled()
+    expect(await (await save({ placement: 'sidebar' })).json()).toEqual({ placement: 'sidebar' })
+    expect(store.writeEntryPlacement).toHaveBeenCalledExactlyOnceWith('sidebar')
   })
 
   it('passes a valid API Key request to Host without echoing the Key', async () => {
@@ -133,6 +151,7 @@ function routeFixture() {
     effect: register => register(),
     connection: { fetch: { register: route => { routes.push(route); return async () => {} } } },
   }
-  registerHostRoutes(context, service)
-  return { service, routes, context }
+  const store = { readEntryPlacement: vi.fn(), writeEntryPlacement: vi.fn() }
+  registerHostRoutes(context, service, store)
+  return { service, routes, context, store }
 }

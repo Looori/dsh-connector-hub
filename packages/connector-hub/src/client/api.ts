@@ -1,4 +1,5 @@
 import type { CatalogUpdate } from '../shared/catalog'
+import type { EntryPlacement } from '../shared/entry-placement'
 import type { CatalogResult } from '../host/catalog'
 import type { OAuthAttemptView, OAuthStartResult } from '../host/oauth'
 import type { CatalogUpdateApplicationOptions, ConnectorView } from '../host/service'
@@ -20,6 +21,11 @@ export interface ConnectorHubApi {
   remove(id: string): Promise<{ removed: true }>
 }
 
+interface EntryPlacementApi {
+  getEntryPlacement(signal?: AbortSignal): Promise<{ placement: EntryPlacement }>
+  saveEntryPlacement(placement: EntryPlacement): Promise<{ placement: EntryPlacement }>
+}
+
 export class ConnectorHubApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message)
@@ -28,7 +34,7 @@ export class ConnectorHubApiError extends Error {
 }
 
 /** Browser transport for the owner-only Host routes. Keys only exist in request bodies. */
-export function createConnectorHubApi(fetchImpl: FetchImplementation = globalThis.fetch): ConnectorHubApi {
+export function createConnectorHubApi(fetchImpl: FetchImplementation = globalThis.fetch): ConnectorHubApi & EntryPlacementApi {
   async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const response = await fetchImpl(`api/connector-hub/${path}`, init)
     const body = await response.json().catch(() => null) as unknown
@@ -53,6 +59,8 @@ export function createConnectorHubApi(fetchImpl: FetchImplementation = globalThi
     getCatalog: () => request<CatalogResponse>('catalog'),
     refreshCatalog: () => post<CatalogResponse>('catalog-refresh'),
     listConnectors: () => request<ConnectorView[]>('connectors'),
+    getEntryPlacement: signal => request('entry-placement', { signal, cache: 'no-store' }),
+    saveEntryPlacement: placement => post('set-entry-placement', { placement }),
     connectApiKey: (id, key, options) => post<ConnectorView>('api-key-connect', { id, key, ...options }),
     startOAuth: (id, options) => post<OAuthStartResult>('oauth-start', { id, ...options }),
     oauthStatus: attemptId => post<OAuthAttemptView>('oauth-status', { attemptId }),

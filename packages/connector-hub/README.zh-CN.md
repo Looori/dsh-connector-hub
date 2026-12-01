@@ -21,6 +21,8 @@ DeepSeek Harness（DSH）的社区连接器插件。你可以在「连接器」�
 dsh plugin --profile web add dsh-connector-hub
 ```
 
+如需将「连接器」移到左侧导航栏，打开 **Plugins → dsh-connector-hub**，在「连接器入口位置」选择「左侧导航栏」并保存。入口立即切换，重启 DSH 后仍保留选择。
+
 ### 连接器与认证方式
 
 | 连接器 | 认证方式 |
