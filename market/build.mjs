@@ -60,14 +60,6 @@ async function versionsFor(entry, manifest, releases) {
     throw new Error(`market/releases.json has no published versions for ${name}`)
   }
 
-  const current = published[manifest.version]
-  if (!isRecord(current)) {
-    throw new Error(`market/releases.json has no entry for ${name}@${manifest.version}; record its npm publish time before building`)
-  }
-  if (current.engines !== manifest.engines.dsh) {
-    throw new Error(`market/releases.json engine range for ${name}@${manifest.version} must equal the package engines.dsh`)
-  }
-
   return Object.entries(published)
     .map(([version, release]) => {
       if (!isRecord(release)) throw new Error(`market/releases.json entry for ${name}@${version} must be an object`)

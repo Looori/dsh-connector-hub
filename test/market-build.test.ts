@@ -41,16 +41,17 @@ describe('plugin market build', () => {
       .sort((left, right) => right.publishTimestamp - left.publishTimestamp || left.version.localeCompare(right.version)))
   })
 
-  it('refuses to build when the current version has no recorded release', async () => {
+  it('keeps the last published release in the index while a new version is being prepared', async () => {
     const fixture = await makeFixture()
     await writeFile(fixture.releases, JSON.stringify({ 'dsh-connector-hub': { '0.1.0': { publishTimestamp: 1, engines: '>=0.2.1-rc.5 <0.3.0' } } }), 'utf8')
-    await expect(buildMarketIndex(fixture.options)).rejects.toThrow('has no entry for dsh-connector-hub@0.2.0')
+    const { index } = await buildMarketIndex(fixture.options)
+    expect(index.plugins[0].versions.map(version => version.version)).toEqual(['0.1.0'])
   })
 
   it('refuses a release whose engine range drifted from the package', async () => {
     const fixture = await makeFixture()
     await writeFile(fixture.releases, JSON.stringify({ 'dsh-connector-hub': { '0.2.0': { publishTimestamp: 1, engines: '>=0.2.0 <0.3.0' } } }), 'utf8')
-    await expect(buildMarketIndex(fixture.options)).rejects.toThrow('must equal the package engines.dsh')
+    await expect(buildMarketIndex(fixture.options)).rejects.toThrow('does not match the package engines.dsh')
   })
 
   it('rejects an icon that is missing from the market directory', async () => {
