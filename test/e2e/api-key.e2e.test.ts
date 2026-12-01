@@ -312,6 +312,25 @@ it('runs the API Key lifecycle through real DSH routes and the browser UI', { ti
     expect((await removeResponse).status()).toBe(200)
     await page.getByText('No connectors added yet', { exact: true }).waitFor()
     expect((await request('/api/connector-hub/connectors')).body).toEqual([])
+
+    const feedback = page.getByRole('link', { name: 'Feedback', exact: true })
+    const backToTop = page.getByRole('link', { name: 'Back to top', exact: true })
+    expect(await feedback.count()).toBe(0)
+    expect(await backToTop.count()).toBe(0)
+
+    await page.setViewportSize({ width: 900, height: 600 })
+    const discoverTab = page.getByRole('tab', { name: 'Discover', exact: true })
+    await discoverTab.click()
+    const issuesUrl = 'https://github.com/Looori/dsh-connector-hub/issues'
+    await context.route(issuesUrl, route => route.fulfill({ status: 200, body: 'Project issues' }))
+    const [issuesPage] = await Promise.all([page.waitForEvent('popup'), feedback.click()])
+    await issuesPage.waitForURL(issuesUrl)
+    await issuesPage.close()
+
+    expect((await discoverTab.boundingBox())?.y).toBeLessThan(0)
+    await backToTop.press('Enter')
+    await expect.poll(async () => (await discoverTab.boundingBox())?.y).toBeGreaterThan(0)
+    expect(await discoverTab.getAttribute('aria-selected')).toBe('true')
     expect(pageErrors).toEqual([])
   } catch (error) {
     if (web) console.error(web.safeLogs())

@@ -22,6 +22,7 @@ import type { LocaleKey, Translate } from './locales'
 const DEFAULT_POLL_MS = 60_000
 const OAUTH_POLL_MS = 500
 const OAUTH_SUCCESS_CLOSE_MS = 900
+const ISSUES_URL = 'https://github.com/Looori/dsh-connector-hub/issues'
 
 type Page = 'mine' | 'discover'
 type KeyMode = 'add' | 'replace'
@@ -183,7 +184,7 @@ export function ConnectorHub({
   ]
 
   return (
-    <div style={styles.page}>
+    <div id="connector-hub-top" tabIndex={-1} style={styles.page}>
       <SegmentedTabs items={tabItems} value={currentPage} onChange={setPage} label={t('tabsLabel')} />
 
       {catalog?.stale && (
@@ -214,19 +215,27 @@ export function ConnectorHub({
         </div>
       )}
 
-      {!loading && currentPage === 'discover' && catalog !== null && connectors !== null && (
+      {currentPage === 'discover' && (
         <section id="connector-hub-discover-panel" role="tabpanel" aria-labelledby="connector-hub-discover-tab">
-          <DiscoverPage
-            t={t}
-            catalog={catalog}
-            connectors={connectors}
-            resolveText={resolveText}
-            onAdd={connector => {
-              const target = { connector, mode: 'add' as const }
-              if (connector.auth.type === 'oauth') setOauthTarget(target)
-              else setKeyTarget(target)
-            }}
-          />
+          {!loading && catalog !== null && connectors !== null && (
+            <DiscoverPage
+              t={t}
+              catalog={catalog}
+              connectors={connectors}
+              resolveText={resolveText}
+              onAdd={connector => {
+                const target = { connector, mode: 'add' as const }
+                if (connector.auth.type === 'oauth') setOauthTarget(target)
+                else setKeyTarget(target)
+              }}
+            />
+          )}
+          <footer style={styles.discoverFooter}>
+            <a href={ISSUES_URL} target="_blank" rel="noreferrer" style={styles.footerLink}>
+              {t('feedback')} <span aria-hidden="true">↗</span>
+            </a>
+            <a href="#connector-hub-top" style={styles.footerLink}>{t('backToTop')}</a>
+          </footer>
         </section>
       )}
 
@@ -1027,6 +1036,11 @@ const styles = {
   page: { padding: 20, display: 'flex', flexDirection: 'column', gap: 16, color: 'var(--dsw-alias-label-primary)' },
   banner: { border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 10, padding: '10px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, color: 'var(--dsw-alias-label-secondary)' },
   grid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 260px), 1fr))', gap: 16 },
+  discoverFooter: {
+    display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12,
+    marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--dsw-alias-border-l3)', fontSize: 13,
+  },
+  footerLink: { color: 'var(--dsw-alias-link)', textDecoration: 'underline', textUnderlineOffset: 3 },
   card: { border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 12, padding: 16, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 12 },
   cardHead: { display: 'flex', alignItems: 'center', gap: 10 },
   grow: { flex: 1, minWidth: 0 },
