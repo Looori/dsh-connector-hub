@@ -1,5 +1,7 @@
 # dsh-connector-hub
 
+English · [简体中文](https://github.com/Looori/dsh-connector-hub/blob/main/packages/connector-hub/README.zh-CN.md)
+
 A community connector hub for [DeepSeek Harness](https://github.com/DeepSeek-AI/deepseek-harness) (DSH). Browse a curated catalog in the **Connectors** tab, connect remote MCP services, and keep credentials in the macOS Keychain.
 
 **This is a community plugin, not an official DeepSeek product.**

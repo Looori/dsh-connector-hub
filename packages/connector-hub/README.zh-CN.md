@@ -1,0 +1,79 @@
+# dsh-connector-hub
+
+[English](README.md) · 简体中文
+
+DeepSeek Harness（DSH）的社区连接器插件。你可以在「连接器」标签页浏览精选目录、连接远程 MCP 服务，并将凭据保存在 macOS 钥匙串中。[DeepSeek Harness 项目](https://github.com/DeepSeek-AI/deepseek-harness)
+
+**这是由社区维护的第三方插件。**
+
+## 安装要求
+
+- macOS
+- DeepSeek Harness `>=0.2.1-rc.5 <0.3.0`
+
+## 安装与使用
+
+在 DSH 的 Plugins 页安装 `dsh-connector-hub`。打开「连接器」标签页，在「发现」中选择服务，按提示完成 OAuth 授权或填写 API Key。
+
+也可以在终端安装到指定 profile，将 `web` 换成你的 profile 名称。
+
+```sh
+dsh plugin --profile web add dsh-connector-hub
+```
+
+### 连接器与认证方式
+
+| 连接器 | 认证方式 |
+| --- | --- |
+| Notion | OAuth |
+| Xmind（中国版） | OAuth |
+| 高德地图 | API Key |
+| 百度地图 | API Key |
+| 腾讯文档 | API Key |
+| 企查查 | OAuth（授权码 + PKCE） |
+| GitHub | OAuth（设备授权，指定工具集只读） |
+| Gitee（码云） | API Key（个人访问令牌） |
+| 腾讯地图（腾讯位置服务） | API Key |
+| 航班管家（航空数据） | API Key |
+| 滴滴出行 | API Key |
+| 万得股票数据 | API Key |
+| 飞常准 | API Key |
+| 腾讯会议 | 个人令牌 |
+| 企业微信（消息） | API Key |
+| 快递100 | API Key（企业授权 Key） |
+| 同花顺 iFinD | API Key |
+| 腾讯微云 | API Key |
+| Canva 可画 | OAuth（授权码 + PKCE） |
+| 扫描全能王 | OAuth（授权码 + PKCE） |
+
+GitHub 使用设备授权，授权弹窗会显示一次性验证码。企查查和 GitHub 的已有 API Key 连接，需要手动「应用更新」并完成 OAuth 授权后才会迁移。取消授权或授权失败时，插件会保留原有连接和凭据。
+
+填写服务商提供的原始凭据即可。如果服务要求 Bearer 认证，网关会在凭据缺少 `Bearer` 前缀时自动补上。
+
+连接成功后，工具会挂载到 profile 根，该 profile 下的所有会话都可以使用。在「我的」页面可试连、重新挂载、停用或启用连接器、更换凭据及删除连接器。
+
+## 凭据存储与网络行为
+
+- API Key 和 OAuth 令牌保存在 macOS 钥匙串中，服务名为 `dsh-connector-hub`，账户名为连接器 ID。
+- 普通配置保存在 `$DSH_HOME/connector-hub/connectors.json`，由各 profile 共享。
+- 插件支持自动刷新 OAuth 访问令牌。Desktop 和 dsh web 同时运行时会协调刷新操作，避免使对方轮换后的刷新令牌失效。
+- MCP 客户端通过只监听本机回环地址的网关连接服务。网关在转发时注入凭据，MCP 客户端配置中不会写入这些凭据。
+- 上游地址和认证设置来自精选目录，接口仅接受目录中的连接器 ID。
+
+删除连接器时，插件会删除本地凭据。如果服务商支持吊销令牌，插件也会尝试发起吊销请求。
+
+## 一期限制
+
+- 仅支持 macOS。
+- 仅支持目录中的远程 Streamable HTTP MCP 服务。
+- 暂无按会话开关和工具调用审批流程。
+- 如果 DSH 启动时服务不可用，请在服务恢复后点「重新挂载」。
+- 同名 MCP 服务的冲突提示仅在本插件挂载失败时显示。如果插件先挂载成功，随后手动配置的同名 MCP 客户端挂载失败，错误只会出现在 DSH 日志中。
+
+## 开发
+
+开发命令及测试说明见 [仓库 README](https://github.com/Looori/dsh-connector-hub#readme)。
+
+## 许可
+
+[MIT](LICENSE)

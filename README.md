@@ -28,7 +28,7 @@ DeepSeek Harness（DSH）的社区连接器插件：在 Plugins 页的「连接�
 dsh plugin --profile web add dsh-connector-hub
 ```
 
-详细使用与安全说明见 [npm 包说明](packages/connector-hub/README.md)。
+详细使用与安全说明见 npm 包文档（[简体中文](packages/connector-hub/README.zh-CN.md) · [English](packages/connector-hub/README.md)）。
 
 ## 数据与安全
 
