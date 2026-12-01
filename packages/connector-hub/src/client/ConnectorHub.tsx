@@ -370,38 +370,64 @@ interface DiscoverPageProps {
 }
 
 function DiscoverPage({ t, catalog, connectors, resolveText, onAdd }: DiscoverPageProps): ReactNode {
+  const [search, setSearch] = useState('')
+  const searchTerms = normalizeSearchText(search).split(/\s+/).filter(Boolean)
+  const items = catalog.catalog.connectors
+  const results = searchTerms.length === 0 ? items : items.filter(({ name, publisher }) => {
+    const names = [name.zh, name.en, publisher].map(normalizeSearchText)
+    return searchTerms.every(term => names.some(name => name.includes(term)))
+  })
   const added = new Set(connectors.map(item => item.id))
   return (
-    <div style={styles.grid}>
-      {catalog.catalog.connectors.map(connector => {
-        const isAdded = added.has(connector.id)
-        return (
-          <article key={connector.id} style={styles.card} data-testid={`connector-card-${connector.id}`}>
-            <div style={styles.cardHead}>
-              <ConnectorIcon connector={connector} resolveText={resolveText} size={44} />
-              <div style={styles.grow}>
-                <strong>{resolveText(connector.name)}</strong>
-                <div style={styles.muted}>{connector.publisher}</div>
-              </div>
-              <Button
-                size="sm"
-                variant={isAdded ? 'outline' : 'primary'}
-                disabled={isAdded || connector.auth.type === 'none'}
-                onClick={() => onAdd(connector)}
-              >
-                {isAdded ? t('added') : t('add')}
-              </Button>
-            </div>
-            <p style={styles.description}>{resolveText(connector.description)}</p>
-            <div style={styles.tags}>
-              <Tag tone="neutral">{authLabel(connector.auth.type, t)}</Tag>
-              {connector.official && <Tag tone="info">{t('official')}</Tag>}
-            </div>
-          </article>
-        )
-      })}
+    <div style={styles.discoverContent}>
+      <Input
+        type="search"
+        aria-label={t('searchConnectors')}
+        placeholder={t('searchConnectors')}
+        autoComplete="off"
+        spellCheck={false}
+        value={search}
+        onChange={event => setSearch(event.target.value)}
+      />
+      {results.length === 0 ? (
+        <div role="status" style={styles.empty}>{t('noSearchResults')}</div>
+      ) : (
+        <div style={styles.grid}>
+          {results.map(connector => {
+            const isAdded = added.has(connector.id)
+            return (
+              <article key={connector.id} style={styles.card} data-testid={`connector-card-${connector.id}`}>
+                <div style={styles.cardHead}>
+                  <ConnectorIcon connector={connector} resolveText={resolveText} size={44} />
+                  <div style={styles.grow}>
+                    <strong>{resolveText(connector.name)}</strong>
+                    <div style={styles.muted}>{connector.publisher}</div>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant={isAdded ? 'outline' : 'primary'}
+                    disabled={isAdded || connector.auth.type === 'none'}
+                    onClick={() => onAdd(connector)}
+                  >
+                    {isAdded ? t('added') : t('add')}
+                  </Button>
+                </div>
+                <p style={styles.description}>{resolveText(connector.description)}</p>
+                <div style={styles.tags}>
+                  <Tag tone="neutral">{authLabel(connector.auth.type, t)}</Tag>
+                  {connector.official && <Tag tone="info">{t('official')}</Tag>}
+                </div>
+              </article>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
+}
+
+function normalizeSearchText(text: string): string {
+  return text.normalize('NFKC').toLowerCase()
 }
 
 interface MineRowProps {
@@ -1038,6 +1064,7 @@ const rowIconSize = 'calc(16px + var(--dsh-content-font-delta, 0px))'
 const styles = {
   page: { padding: 20, display: 'flex', flexDirection: 'column', gap: 16, color: 'var(--dsw-alias-label-primary)' },
   banner: { border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 10, padding: '10px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, color: 'var(--dsw-alias-label-secondary)' },
+  discoverContent: { display: 'flex', flexDirection: 'column', gap: 12 },
   grid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 260px), 1fr))', gap: 16 },
   discoverFooter: {
     display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12,

@@ -158,6 +158,33 @@ describe('connector hub browser UI', () => {
     expect(within(oauthCard).queryByText('OAuth 授权将在 M3 提供')).toBeNull()
   })
 
+  it('filters Discover by partial names in both languages and by provider name', async () => {
+    renderHub(apiFixture([], [amap, { ...notion, publisher: '星河 Labs' }]))
+
+    const search = await screen.findByRole('searchbox', { name: zh.searchConnectors })
+    const user = userEvent.setup()
+    await user.type(search, '  ＭＡＰ 高德 ')
+    expect(screen.getByTestId('connector-card-amap')).toBeTruthy()
+    expect(screen.queryByTestId('connector-card-notion')).toBeNull()
+
+    await user.clear(search)
+    await user.type(search, '星河 lab')
+    expect(screen.getByTestId('connector-card-notion')).toBeTruthy()
+    expect(screen.queryByTestId('connector-card-amap')).toBeNull()
+
+    await user.clear(search)
+    await user.type(search, 'no match')
+    expect(screen.getByRole('status').textContent).toBe(zh.noSearchResults)
+    expect(screen.queryAllByRole('article')).toHaveLength(0)
+
+    await user.clear(search)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getAllByRole('article')).toHaveLength(2)
+
+    await user.click(screen.getByRole('tab', { name: zh.mine }))
+    expect(screen.queryByRole('searchbox')).toBeNull()
+  })
+
   it('starts on Mine when connectors exist and expands operational details', async () => {
     const initial = view({ error: 'probe failed', lastProbe: {
       ok: false, checkedAt: '2026-11-03T09:00:00.000Z', durationMs: 20,
