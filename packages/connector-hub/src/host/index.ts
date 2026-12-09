@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+import { getStoredConnector } from '../shared/config'
 import { CatalogService } from './catalog'
 import { CredentialGateway } from './gateway'
 import { MountManager } from './mounts'
@@ -33,7 +34,17 @@ export async function apply(ctx: Context, config: ConnectorHubConfig = {}): Prom
     },
   })
   const gateway = await CredentialGateway.start({
-    getConnector: id => store.snapshot()?.connectors[id],
+    getConnector: async id => {
+      let config = store.snapshot()
+      try {
+        const reloaded = await store.reloadIfChanged()
+        config = reloaded.config
+        if (reloaded.changed) void mounts?.reconcile(config.connectors).catch(() => {})
+      } catch {
+        // Keep the last valid in-memory snapshot if connectors.json is transiently unreadable.
+      }
+      return getStoredConnector(config?.connectors, id)
+    },
     secrets,
     oauthRefresher: oauthTokens,
   })

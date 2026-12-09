@@ -1,4 +1,5 @@
 import type { AuthConfig, RemoteConfig } from './catalog'
+import { validateToolPolicy, type ConnectorToolPolicy } from './tool-policy'
 
 export const CONNECTOR_CONFIG_VERSION = 1
 export const CONNECTOR_ID_PATTERN = /^[a-z0-9-]{1,24}$/
@@ -16,6 +17,7 @@ export interface StoredConnector {
   auth: AuthConfig
   enabled: boolean
   addedAt: string
+  toolPolicy?: ConnectorToolPolicy
 }
 
 export interface ConnectorConfig {
@@ -37,6 +39,14 @@ export class ConnectorConfigError extends Error {
 
 export function emptyConnectorConfig(): ConnectorConfig {
   return { schemaVersion: CONNECTOR_CONFIG_VERSION, connectors: {} }
+}
+
+/** Own-property lookup that prevents prototype keys like "constructor" from matching. */
+export function getStoredConnector(
+  connectors: Readonly<Record<string, StoredConnector>> | undefined,
+  id: string,
+): StoredConnector | undefined {
+  return connectors && Object.hasOwn(connectors, id) ? connectors[id] : undefined
 }
 
 /** Migrate an unknown on-disk value to the current version without mutating it. */
@@ -94,6 +104,9 @@ export function parseConnectorConfig(
       && (typeof connector.auth.valueTemplate !== 'string'
         || connector.auth.valueTemplate.split('${value}').length !== 2)) {
       throw invalid(`${path}.auth.valueTemplate must contain exactly one \${value} placeholder`)
+    }
+    if (connector.toolPolicy !== undefined) {
+      validateToolPolicy(connector.toolPolicy, `${path}.toolPolicy`, invalid)
     }
     assertNoSecrets(connector, path)
   }

@@ -25,11 +25,6 @@ it('runs device OAuth through real DSH routes and the browser UI', { timeout: 18
   try {
     fixture = await startOAuthFixtureServer({ includeDeviceConnector: true })
     fixture.devicePollRepeatOutcome = 'authorization_pending'
-    await run(process.execPath, ['build.mjs'], {
-      cwd: packageDir,
-      env: { ...process.env, NO_COLOR: '1' },
-      timeout: 30_000,
-    })
     await run(process.execPath, [dshBin, 'plugin', '--profile', 'web', 'add', packageDir], {
       cwd: root,
       env: {
@@ -37,7 +32,6 @@ it('runs device OAuth through real DSH routes and the browser UI', { timeout: 18
         DSH_HOME: home,
         NO_COLOR: '1',
         CI: '1',
-        npm_config_registry: 'https://registry.npmmirror.com',
       },
       timeout: 120_000,
     })

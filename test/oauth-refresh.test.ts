@@ -155,6 +155,37 @@ describe('OAuth token refresh', () => {
     expect(await fixture.store.read()).toEqual({ schemaVersion: 1, connectors: {} })
     expect(await fixture.service.listConnectors()).toEqual([])
   })
+
+  it('does not mark reauth-required if keychain was already updated by a concurrent reauthorization', async () => {
+    const server = await startOAuthFixtureServer()
+    server.rejectRefresh = true
+    const home = await temporaryHome()
+    cleanups.push(() => server.close())
+    const secrets = new MemorySecretStore()
+    const stale = secret({ expiresAt: NOW + 60_000 })
+    await secrets.write('notion', stale)
+    let reauthCalls = 0
+    const refresher = new OAuthTokenRefresher({
+      secrets,
+      dshHome: home,
+      now: () => new Date(NOW),
+      onReauthRequired: () => { reauthCalls += 1 },
+      fetchImpl: async (input, init) => {
+        const res = await globalThis.fetch(input, init)
+        if (String(input).endsWith('/token')) {
+          await secrets.write('notion', {
+            v: 1,
+            tokens: { access_token: 'access-fresh', refresh_token: 'refresh-fresh', expires_at: NOW + 3600_000 },
+          })
+        }
+        return res
+      },
+    })
+
+    const resolved = await refresher.validSecret('notion', connector(server.origin))
+    expect(resolved.tokens.access_token).toBe('access-fresh')
+    expect(reauthCalls).toBe(0)
+  })
 })
 
 describe('OAuth account display', () => {

@@ -3,12 +3,30 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { StoredConnector } from '../shared/config'
+import {
+  evaluateToolPolicy,
+  extractToolAnnotations,
+  hasActiveToolPolicy,
+  MAX_TOOL_NAME_LENGTH,
+  type ConnectorToolPolicy,
+  type ToolBlockReason,
+  type UpstreamToolSummary,
+} from '../shared/tool-policy'
 import { OAuthReauthorizationError, type OAuthTokenRefresher } from './oauth-refresh'
 import type { ApiKeySecret, OAuthSecret, SecretStore } from './secrets'
-import { safeErrorMessage } from './redact'
+import { redactSensitiveText, safeErrorMessage } from './redact'
 
 export const GATEWAY_HEADER = 'X-Connector-Hub-Key'
 export const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024
+export const MAX_TOOLS_LIST_RESPONSE_BYTES = 16 * 1024 * 1024
+const MAX_DISCOVERED_TOOLS = 2048
+const MAX_TOOL_DESCRIPTION_LENGTH = 512
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/
+const PRINTABLE_ASCII_PATTERN = /^[\x20-\x7e]+$/
+const ENVELOPE_KEYS = new Set(['jsonrpc', 'id', 'method', 'params'])
+const TOOL_PARAMS_KEYS = new Set(['name', 'arguments', 'cursor'])
 
 const FORWARD_REQUEST_HEADERS = [
   'accept',
@@ -30,6 +48,15 @@ export interface CredentialGatewayOptions {
   /** Defaults to global fetch so DSH's installed dispatcher remains effective. */
   fetchImpl?: typeof globalThis.fetch
   oauthRefresher?: OAuthTokenRefresher
+  onToolsDiscovered?: (id: string, tools: UpstreamToolSummary[]) => void
+}
+
+interface ParsedPostRequest {
+  kind: 'jsonrpc' | 'opaque' | 'invalid-json'
+  isBatch: boolean
+  raw: unknown
+  messages: Record<string, unknown>[]
+  toolsListRequests: Map<string, boolean>
 }
 
 export class CredentialGateway {
@@ -38,6 +65,8 @@ export class CredentialGateway {
   private readonly secrets: SecretStore
   private readonly fetchImpl: typeof globalThis.fetch
   private readonly oauthRefresher?: OAuthTokenRefresher
+  private readonly onToolsDiscovered?: CredentialGatewayOptions['onToolsDiscovered']
+  private readonly discoveredTools = new Map<string, Map<string, UpstreamToolSummary>>()
   private readonly server: Server
   private gatewayOrigin: string | undefined
 
@@ -46,6 +75,7 @@ export class CredentialGateway {
     this.secrets = options.secrets
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch
     this.oauthRefresher = options.oauthRefresher
+    this.onToolsDiscovered = options.onToolsDiscovered
     this.hubKey = options.hubKey ?? randomBytes(32).toString('base64url')
     this.server = createServer((request, response) => {
       void this.handle(request, response)
@@ -74,6 +104,18 @@ export class CredentialGateway {
       url: `${this.gatewayOrigin}/c/${id}/mcp`,
       headers: { [GATEWAY_HEADER]: this.hubKey },
     }
+  }
+
+  getDiscoveredTools(id: string): UpstreamToolSummary[] {
+    const entries = this.discoveredTools.get(id)
+    if (!entries) return []
+    return [...entries.values()]
+      .map(tool => structuredClone(tool))
+      .sort((left, right) => left.name.localeCompare(right.name))
+  }
+
+  clearDiscoveredTools(id: string): void {
+    this.discoveredTools.delete(id)
   }
 
   async close(): Promise<void> {
@@ -106,13 +148,59 @@ export class CredentialGateway {
       const upstream = new URL(connector.remote.url)
       const headers = forwardedHeaders(request)
       for (const [name, value] of Object.entries(connector.remote.headers ?? {})) headers.set(name, value)
-      const body = method === 'GET' ? undefined : await readBody(request)
+      const rawBody = method === 'GET' ? undefined : await readBody(request)
+      const policy = connector.toolPolicy
+      const policyActive = hasActiveToolPolicy(policy)
+      const knownReadOnlyTools = connector.remote.probe
+        ? new Set([connector.remote.probe.tool])
+        : undefined
+
+      if (method === 'DELETE' && policyActive && rawBody !== undefined && rawBody.byteLength > 0) {
+        throw new GatewayHttpError(400, 'DELETE requests must not include a body while connector tool policy is active')
+      }
+      if (method === 'POST' && policyActive && !hasValidUtf8JsonCharset(headers.get('content-type'))) {
+        throw new GatewayHttpError(400, 'Unsupported request charset while connector tool policy is active')
+      }
+
+      const parsedPost = method === 'POST' && rawBody !== undefined
+        ? inspectMcpPostRequest(rawBody, policyActive)
+        : undefined
+
+      if (parsedPost?.kind === 'invalid-json') {
+        respondJson(response, 400, {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32700, message: 'Invalid JSON-RPC request while connector tool policy is active' },
+        })
+        return
+      }
+
+      // Layer 2 guardrail: reject disallowed tools/call before credential injection or upstream fetch.
+      if (policyActive && parsedPost?.kind === 'jsonrpc') {
+        const blocked = this.checkToolCalls(route.id, parsedPost, policy, knownReadOnlyTools)
+        if (blocked !== null) {
+          respondJson(response, blocked.status, blocked.payload)
+          return
+        }
+      }
+
+      // Forward canonical re-serialized JSON whenever a policy is active to eliminate duplicate-key
+      // and key-casing parser differentials between V8 and upstream JSON decoders.
+      let forwardBody = rawBody
+      if (policyActive && parsedPost?.kind === 'jsonrpc') {
+        const canonical = Buffer.from(JSON.stringify(parsedPost.raw), 'utf8')
+        const copy = new Uint8Array(canonical.byteLength)
+        copy.set(canonical)
+        forwardBody = copy.buffer
+        headers.set('content-type', 'application/json')
+      }
+
       const credential = await this.injectCredential(route.id, connector, upstream, headers)
 
       let upstreamResponse = await this.fetchImpl(upstream, {
         method,
         headers,
-        body,
+        body: forwardBody,
         signal: abort.signal,
       })
       if (upstreamResponse.status === 401 && credential && this.oauthRefresher) {
@@ -122,10 +210,25 @@ export class CredentialGateway {
         upstreamResponse = await this.fetchImpl(upstream, {
           method,
           headers,
-          body,
+          body: forwardBody,
           signal: abort.signal,
         })
       }
+
+      // Layer 1 guardrail: discover upstream tools and filter tools/list responses before DSH registers them.
+      if (parsedPost && parsedPost.toolsListRequests.size > 0
+        && upstreamResponse.status >= 200 && upstreamResponse.status < 300) {
+        await this.forwardToolsListResponse(
+          route.id,
+          parsedPost.toolsListRequests,
+          policy,
+          knownReadOnlyTools,
+          upstreamResponse,
+          response,
+        )
+        return
+      }
+
       writeUpstreamHeaders(response, upstreamResponse.headers)
       response.writeHead(upstreamResponse.status)
       if (upstreamResponse.body === null) response.end()
@@ -147,6 +250,245 @@ export class CredentialGateway {
     } finally {
       response.off('close', abortOnDisconnect)
     }
+  }
+
+  private checkToolCalls(
+    connectorId: string,
+    parsed: ParsedPostRequest,
+    policy: ConnectorToolPolicy | undefined,
+    knownReadOnlyTools: ReadonlySet<string> | undefined,
+  ): { status: number, payload: unknown } | null {
+    const discoveredMap = this.discoveredTools.get(connectorId)
+    const blockedByIndex = new Map<number, string>()
+
+    for (let index = 0; index < parsed.messages.length; index++) {
+      const message = parsed.messages[index]
+      if (typeof message.method !== 'string' || message.method !== 'tools/call') continue
+      const rawName = isRecord(message.params) && typeof message.params.name === 'string'
+        ? message.params.name
+        : null
+      if (rawName === null || !isValidToolName(rawName)) {
+        blockedByIndex.set(index, policyBlockedMessage(rawName, 'unverified'))
+        continue
+      }
+      const discovered = discoveredMap?.get(rawName)
+      const evaluation = evaluateToolPolicy(discovered ?? { name: rawName }, policy, {
+        knownReadOnlyTools,
+        discovered: discovered !== undefined,
+      })
+      if (!evaluation.allowed) {
+        blockedByIndex.set(index, policyBlockedMessage(rawName, evaluation.blockedBy ?? 'read-only'))
+      }
+    }
+
+    if (blockedByIndex.size === 0) return null
+
+    if (!parsed.isBatch) {
+      const message = parsed.messages[0]
+      const reason = blockedByIndex.get(0) ?? policyBlockedMessage(null, 'read-only')
+      if (!Object.hasOwn(message, 'id') || message.id === undefined) {
+        return { status: 403, payload: { ok: false, error: reason } }
+      }
+      return {
+        status: 200,
+        payload: { jsonrpc: '2.0', id: jsonRpcId(message.id), error: { code: -32602, message: reason } },
+      }
+    }
+
+    // Reject the entire batch so no mutating tool call executes alongside sibling requests.
+    const responses: Array<Record<string, unknown>> = []
+    let firstReason = policyBlockedMessage(null, 'read-only')
+    for (let index = 0; index < parsed.messages.length; index++) {
+      const message = parsed.messages[index]
+      const blockedReason = blockedByIndex.get(index)
+      if (blockedReason && responses.length === 0) firstReason = blockedReason
+      if (!Object.hasOwn(message, 'id') || message.id === undefined) continue
+      responses.push({
+        jsonrpc: '2.0',
+        id: jsonRpcId(message.id),
+        error: {
+          code: -32602,
+          message: blockedReason ?? 'Batch rejected because another tool call is blocked by connector tool policy',
+        },
+      })
+    }
+    if (responses.length === 0) {
+      return { status: 403, payload: { ok: false, error: firstReason } }
+    }
+    return { status: 200, payload: responses }
+  }
+
+  private async forwardToolsListResponse(
+    connectorId: string,
+    toolsListRequests: Map<string, boolean>,
+    policy: ConnectorToolPolicy | undefined,
+    knownReadOnlyTools: ReadonlySet<string> | undefined,
+    upstreamResponse: Response,
+    response: ServerResponse,
+  ): Promise<void> {
+    const policyActive = hasActiveToolPolicy(policy)
+    const rawContentType = upstreamResponse.headers.get('content-type') ?? ''
+    const mediaType = rawContentType.split(';', 1)[0].trim().toLowerCase()
+    const isJson = mediaType === 'application/json' || mediaType.endsWith('+json')
+    const isSse = mediaType === 'text/event-stream'
+
+    if (!isJson && !isSse) {
+      if (policyActive) {
+        await upstreamResponse.body?.cancel().catch(() => {})
+        throw new GatewayHttpError(502, 'Upstream tools/list returned an unsupported content type for tool policy enforcement')
+      }
+      writeUpstreamHeaders(response, upstreamResponse.headers)
+      response.writeHead(upstreamResponse.status)
+      if (upstreamResponse.body === null) response.end()
+      else await pipeline(Readable.fromWeb(
+        upstreamResponse.body as unknown as Parameters<typeof Readable.fromWeb>[0],
+      ), response)
+      return
+    }
+
+    const rawBytes = await readResponseBytes(upstreamResponse.body, MAX_TOOLS_LIST_RESPONSE_BYTES)
+    const rawText = rawBytes.toString('utf8')
+
+    if (isJson) {
+      const normalizedJsonText = rawText.startsWith('\uFEFF') ? rawText.slice(1) : rawText
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(normalizedJsonText)
+      } catch {
+        if (policyActive) {
+          throw new GatewayHttpError(502, 'Upstream tools/list returned invalid JSON during tool policy enforcement')
+        }
+        sendBufferedResponse(response, upstreamResponse.status, upstreamResponse.headers, rawBytes)
+        return
+      }
+      const changed = this.applyToolsListPayload(connectorId, parsed, toolsListRequests, policy, knownReadOnlyTools)
+      const output = changed ? Buffer.from(JSON.stringify(parsed), 'utf8') : rawBytes
+      sendBufferedResponse(response, upstreamResponse.status, upstreamResponse.headers, output)
+      return
+    }
+
+    const filteredSse = this.filterSseToolsList(
+      connectorId,
+      rawText,
+      toolsListRequests,
+      policy,
+      knownReadOnlyTools,
+      policyActive,
+    )
+    sendBufferedResponse(
+      response,
+      upstreamResponse.status,
+      upstreamResponse.headers,
+      Buffer.from(filteredSse, 'utf8'),
+    )
+  }
+
+  private filterSseToolsList(
+    connectorId: string,
+    rawText: string,
+    toolsListRequests: Map<string, boolean>,
+    policy: ConnectorToolPolicy | undefined,
+    knownReadOnlyTools: ReadonlySet<string> | undefined,
+    policyActive: boolean,
+  ): string {
+    // Follow WHATWG EventSource / TextDecoderStream normalization: strip a leading UTF-8 BOM
+    // and normalize CRLF and bare CR line endings to LF before splitting frames and fields.
+    const normalized = (rawText.startsWith('\uFEFF') ? rawText.slice(1) : rawText)
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n')
+    const frames = normalized.split('\n\n')
+    const outputFrames = frames.map(frame => {
+      if (frame.trim().length === 0) return frame
+      const lines = frame.split('\n')
+      const dataLines: string[] = []
+      const otherLines: string[] = []
+      for (const line of lines) {
+        if (line === 'data') {
+          dataLines.push('')
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.startsWith('data: ') ? line.slice(6) : line.slice(5))
+        } else {
+          otherLines.push(line)
+        }
+      }
+      if (dataLines.length === 0) return frame
+      const payloadText = dataLines.join('\n')
+      if (payloadText.trim().length === 0) return frame
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(payloadText)
+      } catch {
+        if (policyActive) {
+          throw new GatewayHttpError(502, 'Upstream tools/list SSE frame returned invalid JSON during tool policy enforcement')
+        }
+        return frame
+      }
+      const changed = this.applyToolsListPayload(connectorId, parsed, toolsListRequests, policy, knownReadOnlyTools)
+      if (!changed) return frame
+      return [...otherLines, `data: ${JSON.stringify(parsed)}`].join('\n')
+    })
+    return outputFrames.join('\n\n')
+  }
+
+  private applyToolsListPayload(
+    connectorId: string,
+    payload: unknown,
+    toolsListRequests: Map<string, boolean>,
+    policy: ConnectorToolPolicy | undefined,
+    knownReadOnlyTools: ReadonlySet<string> | undefined,
+  ): boolean {
+    const items = Array.isArray(payload) ? payload : [payload]
+    const policyActive = hasActiveToolPolicy(policy)
+    let modified = false
+
+    for (const item of items) {
+      if (!isRecord(item) || !isRecord(item.result) || !Array.isArray(item.result.tools)) continue
+      const key = Object.hasOwn(item, 'id') ? responseIdKey(item.id) : null
+      if (key === null || !toolsListRequests.has(key)) {
+        if (policyActive) {
+          throw new GatewayHttpError(502, 'Upstream tools/list response id did not match request during tool policy enforcement')
+        }
+        continue
+      }
+
+      const hasCursor = toolsListRequests.get(key) === true
+      const map = hasCursor
+        ? new Map(this.discoveredTools.get(connectorId) ?? [])
+        : new Map<string, UpstreamToolSummary>()
+
+      const filteredTools: unknown[] = []
+      for (const rawTool of item.result.tools) {
+        if (!isRecord(rawTool) || typeof rawTool.name !== 'string' || !isValidToolName(rawTool.name)) {
+          if (!policyActive) filteredTools.push(rawTool)
+          continue
+        }
+        const safeDescription = typeof rawTool.description === 'string' && rawTool.description.length > 0
+          ? redactSensitiveText(rawTool.description).slice(0, MAX_TOOL_DESCRIPTION_LENGTH)
+          : undefined
+        const annotations = extractToolAnnotations(rawTool.annotations)
+        const summary: UpstreamToolSummary = {
+          name: rawTool.name,
+          ...(safeDescription !== undefined ? { description: safeDescription } : {}),
+          ...(annotations !== undefined ? { annotations } : {}),
+        }
+        const recorded = map.has(summary.name) || map.size < MAX_DISCOVERED_TOOLS
+        if (recorded) map.set(summary.name, summary)
+        if (!policyActive) {
+          filteredTools.push(rawTool)
+        } else if (recorded && evaluateToolPolicy(summary, policy, { knownReadOnlyTools, discovered: true }).allowed) {
+          filteredTools.push(rawTool)
+        }
+      }
+
+      this.discoveredTools.set(connectorId, map)
+      this.onToolsDiscovered?.(connectorId, this.getDiscoveredTools(connectorId))
+
+      if (policyActive) {
+        item.result.tools = filteredTools
+        modified = true
+      }
+    }
+    return modified
   }
 
   private authorized(supplied: string | string[] | undefined): boolean {
@@ -190,6 +532,156 @@ class GatewayHttpError extends Error {
   constructor(readonly status: number, message: string) {
     super(message)
   }
+}
+
+function inspectMcpPostRequest(body: ArrayBuffer, policyActive: boolean): ParsedPostRequest {
+  const invalid = (isBatch = false): ParsedPostRequest => ({
+    kind: policyActive ? 'invalid-json' : 'opaque',
+    isBatch,
+    raw: null,
+    messages: [],
+    toolsListRequests: new Map(),
+  })
+
+  const text = Buffer.from(body).toString('utf8')
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return invalid(false)
+  }
+  const isBatch = Array.isArray(parsed)
+  const rawMessages: unknown[] = Array.isArray(parsed) ? parsed : [parsed]
+  if (rawMessages.length === 0 || !rawMessages.every(isRecord)) {
+    return invalid(isBatch)
+  }
+
+  const toolsListRequests = new Map<string, boolean>()
+  for (const message of rawMessages) {
+    if (policyActive) {
+      for (const key of Object.keys(message)) {
+        if (!PRINTABLE_ASCII_PATTERN.test(key)) return invalid(isBatch)
+        const folded = foldCase(key)
+        if (ENVELOPE_KEYS.has(folded) && key !== folded) return invalid(isBatch)
+      }
+      if (Object.hasOwn(message, 'method')) {
+        if (typeof message.method !== 'string' || message.method !== message.method.trim()
+          || !PRINTABLE_ASCII_PATTERN.test(message.method)) {
+          return invalid(isBatch)
+        }
+        const foldedMethod = foldCase(message.method)
+        if ((foldedMethod === 'tools/call' || foldedMethod === 'tools/list') && message.method !== foldedMethod) {
+          return invalid(isBatch)
+        }
+      }
+      if ((message.method === 'tools/call' || message.method === 'tools/list') && isRecord(message.params)) {
+        for (const key of Object.keys(message.params)) {
+          const folded = foldCase(key)
+          if (TOOL_PARAMS_KEYS.has(folded) && key !== folded) return invalid(isBatch)
+        }
+      }
+    }
+
+    if (message.method === 'tools/list') {
+      const key = Object.hasOwn(message, 'id') ? responseIdKey(message.id) : null
+      if (key === null) {
+        if (policyActive) return invalid(isBatch)
+        continue
+      }
+      const hasCursor = isRecord(message.params)
+        && typeof message.params.cursor === 'string'
+        && message.params.cursor.length > 0
+      toolsListRequests.set(key, hasCursor)
+    }
+  }
+  return {
+    kind: 'jsonrpc',
+    isBatch,
+    raw: parsed,
+    messages: rawMessages,
+    toolsListRequests,
+  }
+}
+
+function foldCase(value: string): string {
+  return value.toUpperCase().toLowerCase()
+}
+
+function hasValidUtf8JsonCharset(contentType: string | null): boolean {
+  if (!contentType) return true
+  const match = /;\s*charset\s*=\s*"?([^";\s]+)"?/i.exec(contentType)
+  if (!match) return true
+  const charset = match[1].toLowerCase()
+  return charset === 'utf-8' || charset === 'utf8'
+}
+
+function isValidToolName(name: string): boolean {
+  return name.length > 0 && name.length <= MAX_TOOL_NAME_LENGTH
+    && name === name.trim() && !CONTROL_CHAR_PATTERN.test(name)
+}
+
+function responseIdKey(id: unknown): string | null {
+  if (id === null) return 'null'
+  if (typeof id === 'string') return `s:${id}`
+  if (typeof id === 'number' && Number.isFinite(id)) return `n:${id}`
+  return null
+}
+
+function jsonRpcId(id: unknown): string | number | null {
+  if (typeof id === 'string') return id
+  if (typeof id === 'number' && Number.isFinite(id)) return id
+  return null
+}
+
+function policyBlockedMessage(toolName: string | null, reason: ToolBlockReason): string {
+  const safeName = toolName === null
+    ? '<unnamed>'
+    : redactSensitiveText(toolName.replace(CONTROL_CHAR_PATTERN, '')).slice(0, MAX_TOOL_NAME_LENGTH)
+  if (reason === 'disabled') {
+    return `Tool "${safeName}" is disabled by connector tool policy`
+  }
+  if (reason === 'unverified') {
+    return `Tool "${safeName}" is blocked by connector read-only guardrail (unverified tool)`
+  }
+  return `Tool "${safeName}" is blocked by connector read-only guardrail`
+}
+
+async function readResponseBytes(
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+): Promise<Buffer> {
+  if (body === null) return Buffer.alloc(0)
+  const reader = body.getReader()
+  const chunks: Buffer[] = []
+  let size = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const buffer = Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+      size += buffer.length
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => {})
+        throw new GatewayHttpError(502, 'Upstream tools/list response exceeds 16 MiB limit')
+      }
+      chunks.push(buffer)
+    }
+    return Buffer.concat(chunks, size)
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+function sendBufferedResponse(
+  response: ServerResponse,
+  status: number,
+  upstreamHeaders: Headers,
+  body: Buffer,
+): void {
+  writeUpstreamHeaders(response, upstreamHeaders)
+  response.setHeader('content-length', String(body.length))
+  response.writeHead(status)
+  response.end(body)
 }
 
 function parseRoute(value: string): { id: string } | null {
@@ -251,4 +743,8 @@ function isOAuthSecret(secret: OAuthSecret | ApiKeySecret): secret is OAuthSecre
 
 function isApiKeySecret(secret: OAuthSecret | ApiKeySecret): secret is ApiKeySecret {
   return 'apiKey' in secret
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }

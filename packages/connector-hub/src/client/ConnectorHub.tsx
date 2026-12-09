@@ -72,21 +72,28 @@ export function ConnectorHub({
   const [keyTarget, setKeyTarget] = useState<AuthorizationTarget | null>(null)
   const [oauthTarget, setOauthTarget] = useState<AuthorizationTarget | null>(null)
   const [catalogUpdateTarget, setCatalogUpdateTarget] = useState<CatalogUpdateTarget | null>(null)
+  const [toolPolicyTarget, setToolPolicyTarget] = useState<{ connector: ConnectorView, name: string } | null>(null)
   const [removeTarget, setRemoveTarget] = useState<CatalogConnector | null>(null)
   const [toast, setToast] = useState<{ id: number, text: string } | null>(null)
   const toastSequence = useRef(0)
+  const refreshSequence = useRef(0)
   const probeInProgress = useRef(false)
   const busyIdRef = useRef<string | null>(null)
+  const modalOpenRef = useRef(false)
+  modalOpenRef.current = keyTarget !== null || oauthTarget !== null
+    || catalogUpdateTarget !== null || toolPolicyTarget !== null || removeTarget !== null
 
   const showToast = useCallback((text: string) => {
     setToast({ id: ++toastSequence.current, text })
   }, [])
 
   const refresh = useCallback(async (probeRequested = false): Promise<ConnectorView[] | null> => {
-    const shouldProbe = probeRequested && !probeInProgress.current
+    const sequence = ++refreshSequence.current
+    const shouldProbe = probeRequested && !probeInProgress.current && !modalOpenRef.current
     if (shouldProbe) probeInProgress.current = true
     try {
       const [nextCatalog, nextConnectors] = await Promise.all([api.getCatalog(), api.listConnectors()])
+      if (sequence !== refreshSequence.current) return null
       setCatalog(nextCatalog)
       setConnectors(nextConnectors)
       setPage(current => current ?? (nextConnectors.length > 0 ? 'mine' : 'discover'))
@@ -99,6 +106,7 @@ export function ConnectorHub({
           .map(async item => {
             try { return await api.probe(item.id) } catch { return null }
           }))
+        if (sequence !== refreshSequence.current || modalOpenRef.current) return null
         const byId = new Map(probes.filter(item => item !== null).map(item => [item.id, item]))
         const probed = nextConnectors.map(item => byId.get(item.id) ?? item)
         setConnectors(probed)
@@ -106,6 +114,7 @@ export function ConnectorHub({
       }
       return nextConnectors
     } catch (error) {
+      if (sequence !== refreshSequence.current) return null
       setLoadError(errorMessage(error))
       setLoading(false)
       return null
@@ -282,6 +291,10 @@ export function ConnectorHub({
                     }}
                     onReplaceKey={() => setKeyTarget({ connector: catalogItemFromView(connector), mode: 'replace' })}
                     onReauthorize={() => setOauthTarget({ connector: catalogItemFromView(connector), mode: 'replace' })}
+                    onToolPermissions={() => setToolPolicyTarget({
+                      connector,
+                      name: catalogItem ? resolveText(catalogItem.name) : connector.id,
+                    })}
                     onRemove={() => setRemoveTarget(catalogItem ?? catalogItemFromView(connector))}
                   />
                 )
@@ -338,6 +351,21 @@ export function ConnectorHub({
           applyCatalogUpdate={oauthTarget.applyCatalogUpdate}
           onClose={() => setOauthTarget(null)}
           onAuthorized={() => completeOAuth(oauthTarget)}
+        />
+      )}
+      {toolPolicyTarget !== null && (
+        <ToolPolicyModal
+          key={toolPolicyTarget.connector.id}
+          t={t}
+          connector={toolPolicyTarget.connector}
+          name={toolPolicyTarget.name}
+          api={api}
+          onClose={() => setToolPolicyTarget(null)}
+          onSaved={async () => {
+            setToolPolicyTarget(null)
+            showToast(t('toolPermissionsSaved'))
+            await refresh()
+          }}
         />
       )}
       {removeTarget !== null && (
@@ -446,6 +474,7 @@ interface MineRowProps {
   onApplyCatalogUpdate: () => void
   onReplaceKey: () => void
   onReauthorize: () => void
+  onToolPermissions: () => void
   onRemove: () => void
 }
 
@@ -455,9 +484,14 @@ function MineRow(props: MineRowProps): ReactNode {
   const apiKey = connector.auth.type === 'api-key'
   const oauth = connector.auth.type === 'oauth'
   const hasCatalogUpdate = connector.catalogUpdate?.kind === 'changed'
+  const availableTools = connector.availableTools ?? []
+  const blockedCount = availableTools.length > 0
+    ? availableTools.filter(tool => !tool.allowed).length
+    : (connector.toolPolicy?.disabledTools?.length ?? 0)
   const menuItems = [
     { id: 'probe', label: t('probe'), disabled: props.busy || !connector.enabled },
     { id: 'remount', label: t('remount'), disabled: props.busy || !connector.enabled },
+    { id: 'tool-permissions', label: t('toolPermissions'), disabled: props.busy },
     ...(hasCatalogUpdate ? [{ id: 'apply-catalog-update', label: t('applyCatalogUpdate'), disabled: props.busy }] : []),
     ...(apiKey ? [{ id: 'replace-key', label: t('replaceKey'), disabled: props.busy }] : []),
     ...(oauth ? [{ id: 'reauthorize', label: t('reauthorize'), disabled: props.busy }] : []),
@@ -478,6 +512,10 @@ function MineRow(props: MineRowProps): ReactNode {
         collapsedContent={(
           <span style={styles.rowSummary}>
             <Status status={connector.status} t={t} />
+            {connector.toolPolicy?.readOnly && <Tag tone="info">{t('readOnlyBadge')}</Tag>}
+            {blockedCount > 0 && (
+              <Tag tone="neutral">{t('toolsBlockedBadge').replace('{count}', String(blockedCount))}</Tag>
+            )}
             {connector.catalogUpdate?.kind === 'changed' && <Tag tone="warning">{t('catalogUpdateAvailable')}</Tag>}
             {connector.catalogUpdate?.kind === 'removed' && <Tag tone="neutral">{t('catalogRemoved')}</Tag>}
             {connector.account && <span style={styles.muted}>{connector.account}</span>}
@@ -504,6 +542,7 @@ function MineRow(props: MineRowProps): ReactNode {
                 props.onMenuChange(false)
                 if (id === 'probe') props.onProbe()
                 if (id === 'remount') props.onRemount()
+                if (id === 'tool-permissions') props.onToolPermissions()
                 if (id === 'apply-catalog-update') props.onApplyCatalogUpdate()
                 if (id === 'replace-key') props.onReplaceKey()
                 if (id === 'reauthorize') props.onReauthorize()
@@ -527,7 +566,16 @@ function MineRow(props: MineRowProps): ReactNode {
       >
         <dl style={styles.details}>
           <dt>{t('tools')}</dt>
-          <dd>{connector.tools.length > 0 ? connector.tools.map(tool => <code key={tool} style={styles.tool}>{tool}</code>) : t('noTools')}</dd>
+          <dd>
+            <div style={styles.toolsDetail}>
+              <div>
+                {connector.tools.length > 0 ? connector.tools.map(tool => <code key={tool} style={styles.tool}>{tool}</code>) : t('noTools')}
+              </div>
+              <Button size="sm" variant="outline" disabled={props.busy} onClick={props.onToolPermissions}>
+                {t('toolPermissions')}
+              </Button>
+            </div>
+          </dd>
           {connector.account && (
             <>
               <dt>{t('account')}</dt>
@@ -707,6 +755,8 @@ function OAuthModal({
   const popup = useRef<Window | null>(null)
   const authorized = useRef(onAuthorized)
   authorized.current = onAuthorized
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
 
   useEffect(() => {
     if (phase !== 'waiting' || attemptId === null) return
@@ -748,10 +798,10 @@ function OAuthModal({
     if (phase !== 'success') return
     const timer = setTimeout(() => {
       popup.current?.close()
-      onClose()
+      closeRef.current()
     }, OAUTH_SUCCESS_CLOSE_MS)
     return () => clearTimeout(timer)
-  }, [onClose, phase])
+  }, [phase])
 
   async function start(): Promise<void> {
     setError(null)
@@ -961,6 +1011,113 @@ function ApiKeyModal({ t, connector, mode, resolveText, onClose, onSave }: ApiKe
   )
 }
 
+interface ToolPolicyModalProps {
+  t: Translate
+  connector: ConnectorView
+  name: string
+  api: ConnectorHubApi
+  onClose: () => void
+  onSaved: () => Promise<void>
+}
+
+function ToolPolicyModal({ t, connector, name, api, onClose, onSaved }: ToolPolicyModalProps): ReactNode {
+  const [readOnly, setReadOnly] = useState(connector.toolPolicy?.readOnly === true)
+  const [disabledTools, setDisabledTools] = useState<string[]>(() => [...(connector.toolPolicy?.disabledTools ?? [])])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const disabledSet = useMemo(() => new Set(disabledTools), [disabledTools])
+  const availableTools = connector.availableTools ?? []
+
+  function toggleTool(toolName: string, enabled: boolean): void {
+    setDisabledTools(current => {
+      const next = new Set(current)
+      if (enabled) next.delete(toolName)
+      else next.add(toolName)
+      return [...next].sort()
+    })
+  }
+
+  async function save(): Promise<void> {
+    setBusy(true)
+    setError(null)
+    try {
+      await api.setToolPolicy(connector.id, { readOnly, disabledTools })
+      await onSaved()
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={() => { if (!busy) onClose() }}
+      title={t('toolPermissionsTitle')}
+      description={name}
+      closeLabel={t('close')}
+      footer={(
+        <div style={styles.modalFooter}>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>{t('cancel')}</Button>
+          <Button variant="primary" disabled={busy} onClick={() => { void save() }}>
+            {busy ? t('savingToolPolicy') : t('saveToolPolicy')}
+          </Button>
+        </div>
+      )}
+    >
+      <div style={styles.form}>
+        <div style={styles.policyToggleRow}>
+          <div style={styles.grow}>
+            <div><strong>{t('readOnlyGuardrail')}</strong></div>
+            <div style={styles.hint}>{t('readOnlyGuardrailHint')}</div>
+          </div>
+          <Switch
+            checked={readOnly}
+            disabled={busy}
+            label={t('readOnlyGuardrail')}
+            onChange={setReadOnly}
+          />
+        </div>
+        {availableTools.length === 0 ? (
+          <p style={styles.muted}>{t('toolListUnavailable')}</p>
+        ) : (
+          <div style={styles.toolPolicySection}>
+            <strong style={styles.label}>{t('toolListHeading')}</strong>
+            <div style={styles.toolPolicyList}>
+              {availableTools.map(tool => {
+                const blockedByReadOnly = readOnly && !tool.readOnly
+                const checked = !blockedByReadOnly && !disabledSet.has(tool.name)
+                return (
+                  <div key={tool.name} style={styles.toolPolicyItem} data-testid={`tool-policy-item-${tool.name}`}>
+                    <div style={styles.grow}>
+                      <div style={styles.toolPolicyHead}>
+                        <code>{tool.name}</code>
+                        <Tag tone={tool.readOnly ? 'success' : 'warning'}>
+                          {t(tool.readOnly ? 'toolReadOnlyTag' : 'toolWriteTag')}
+                        </Tag>
+                        {blockedByReadOnly && <span style={styles.hint}>{t('toolBlockedByReadOnly')}</span>}
+                      </div>
+                      {tool.description && <div style={styles.hint}>{tool.description}</div>}
+                    </div>
+                    <Switch
+                      checked={checked}
+                      disabled={busy || blockedByReadOnly}
+                      label={tool.name}
+                      onChange={enabled => toggleTool(tool.name, enabled)}
+                    />
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )}
+        {error !== null && <div role="alert" style={styles.error}>{error}</div>}
+      </div>
+    </Modal>
+  )
+}
+
 interface RemoveModalProps {
   t: Translate
   connector: CatalogConnector
@@ -1084,6 +1241,12 @@ const styles = {
   rowSummary: { display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   rowActions: { display: 'inline-flex', alignItems: 'center', gap: 6 },
   details: { margin: '8px 0 12px', display: 'grid', gridTemplateColumns: 'max-content minmax(0, 1fr)', gap: '8px 16px', color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' },
+  toolsDetail: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 8 },
+  policyToggleRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 12px', border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 10 },
+  toolPolicySection: { display: 'flex', flexDirection: 'column', gap: 8 },
+  toolPolicyList: { display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 280, overflowY: 'auto', paddingRight: 2 },
+  toolPolicyItem: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '8px 10px', border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 8 },
+  toolPolicyHead: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   updateField: { display: 'contents' },
   tool: { display: 'inline-block', margin: '0 6px 4px 0' },
   empty: { minHeight: 220, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, color: 'var(--dsw-alias-label-secondary)' },

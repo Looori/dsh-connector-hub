@@ -1,6 +1,15 @@
+import { createHash } from 'node:crypto'
 import type { CatalogUpdate } from '../shared/catalog'
-import type { ConnectorConfig, StoredConnector } from '../shared/config'
+import { getStoredConnector, type ConnectorConfig, type StoredConnector } from '../shared/config'
 import type { ConnectorProbeResult } from '../shared/status'
+import {
+  evaluateToolPolicy,
+  normalizeToolPolicy,
+  validateToolPolicy,
+  type ConnectorToolInfo,
+  type ConnectorToolPolicy,
+  type UpstreamToolSummary,
+} from '../shared/tool-policy'
 import { CatalogService, type CatalogResult } from './catalog'
 import { catalogUpdates } from './catalog-updates'
 import { probeApiKeyConnector, probeConnector, probeOAuthConnector } from './health'
@@ -24,6 +33,8 @@ export interface ConnectorView extends ConnectorMountSnapshot {
   addedAt: string
   remote: StoredConnector['remote']
   auth: StoredConnector['auth']
+  toolPolicy: ConnectorToolPolicy | null
+  availableTools: ConnectorToolInfo[]
   lastProbe: ConnectorProbeResult | null
   account?: string | null
   catalogUpdate: Omit<CatalogUpdate, 'id'> | null
@@ -35,6 +46,8 @@ export interface CatalogUpdateApplicationOptions {
 
 interface GatewayEndpoints {
   endpoint(id: string): { url: string, headers: Record<string, string> }
+  getDiscoveredTools?(id: string): UpstreamToolSummary[]
+  clearDiscoveredTools?(id: string): void
 }
 
 export interface ConnectorHubServiceOptions {
@@ -58,6 +71,7 @@ export class ConnectorHubService {
   private readonly store: ConnectorStore
   private readonly secrets: SecretStore
   private readonly mounts: MountManager
+  private readonly gateway: GatewayEndpoints
   private readonly oauth?: OAuthManager
   private readonly oauthTokens?: OAuthTokenRefresher
   private readonly reauthRequired: Set<string>
@@ -75,14 +89,20 @@ export class ConnectorHubService {
     this.store = options.store
     this.secrets = options.secrets
     this.mounts = options.mounts
+    this.gateway = options.gateway
     this.oauth = options.oauth
     this.oauthTokens = options.oauthTokens
     this.reauthRequired = options.reauthRequired ?? new Set()
     this.probeCandidate = options.probeCandidate ?? probeApiKeyConnector
     this.probeOAuthCandidate = options.probeOAuthCandidate ?? probeOAuthConnector
     this.probeMounted = options.probeMounted ?? (id => {
-      const connector = options.store.snapshot()?.connectors[id]
-      return probeConnector(id, options.gateway.endpoint(id), { probe: connector?.remote.probe })
+      const connector = getStoredConnector(options.store.snapshot()?.connectors, id)
+      const probeConfig = connector?.remote.probe
+      const probeDisabled = probeConfig !== undefined
+        && connector?.toolPolicy?.disabledTools?.includes(probeConfig.tool) === true
+      return probeConnector(id, options.gateway.endpoint(id), {
+        probe: probeDisabled ? undefined : probeConfig,
+      })
     })
     this.now = options.now ?? (() => new Date())
   }
@@ -147,7 +167,7 @@ export class ConnectorHubService {
     applyCatalogUpdate: boolean,
   ): Promise<{ candidate: StoredConnector, existing: StoredConnector | undefined }> {
     const catalogResult = await this.catalog.load()
-    const existing = config.connectors[id]
+    const existing = getStoredConnector(config.connectors, id)
     const item = catalogResult.catalog.connectors.find(connector => connector.id === id)
     if (applyCatalogUpdate) {
       const changed = existing && item && catalogUpdates(config, catalogResult.catalog)
@@ -164,6 +184,7 @@ export class ConnectorHubService {
         auth: structuredClone(source.auth),
         enabled: existing?.enabled ?? true,
         addedAt: existing?.addedAt ?? this.now().toISOString(),
+        ...(existing?.toolPolicy === undefined ? {} : { toolPolicy: structuredClone(existing.toolPolicy) }),
       },
     }
   }
@@ -181,11 +202,15 @@ export class ConnectorHubService {
   private completeOAuth(id: string, candidate: StoredConnector, secret: OAuthSecret): Promise<void> {
     return this.serialize(async () => {
       const config = await this.sync()
-      const existing = config.connectors[id]
+      const existing = getStoredConnector(config.connectors, id)
       const nextCandidate: StoredConnector = {
         ...structuredClone(candidate),
         enabled: existing?.enabled ?? candidate.enabled,
         addedAt: existing?.addedAt ?? candidate.addedAt,
+      }
+      if (existing) {
+        if (existing.toolPolicy === undefined) delete nextCandidate.toolPolicy
+        else nextCandidate.toolPolicy = structuredClone(existing.toolPolicy)
       }
       const probe = await this.probeOAuthCandidate(id, nextCandidate, secret)
       if (!probe.ok) throw new ConnectorHubError(probe.error ?? 'OAuth probe failed')
@@ -200,9 +225,12 @@ export class ConnectorHubService {
     secret: ConnectorSecret,
     probe: ConnectorProbeResult,
   ): Promise<ConnectorView> {
-    const existing = config.connectors[id]
+    const existing = getStoredConnector(config.connectors, id)
     const previousSecret = existing ? await this.secrets.read(id) : null
     this.bumpConfiguration(id)
+    if (existing && existing.remote.url !== candidate.remote.url) {
+      this.gateway.clearDiscoveredTools?.(id)
+    }
     try {
       await this.secrets.write(id, secret)
       const next = await this.store.update(draft => { draft.connectors[id] = candidate })
@@ -224,12 +252,12 @@ export class ConnectorHubService {
   }
 
   async probe(id: string): Promise<ConnectorView> {
-    const connector = this.store.snapshot()?.connectors[id]
+    const connector = getStoredConnector(this.store.snapshot()?.connectors, id)
     if (!connector) throw new ConnectorHubError('Connector is not added', 404)
     const generation = this.configurationGeneration(id)
     const result = await this.sharedProbe(id)
     if (this.configurationGeneration(id) === generation) this.probes.set(id, result)
-    const current = this.store.snapshot()?.connectors[id]
+    const current = getStoredConnector(this.store.snapshot()?.connectors, id)
     if (!current) throw new ConnectorHubError('Connector is not added', 404)
     return this.view(id, current)
   }
@@ -245,7 +273,7 @@ export class ConnectorHubService {
   private async sharedProbe(id: string): Promise<ConnectorProbeResult> {
     const pending = this.pendingProbes.get(id)
     if (pending) return pending
-    const connector = this.store.snapshot()?.connectors[id]
+    const connector = getStoredConnector(this.store.snapshot()?.connectors, id)
     if (!connector) throw new ConnectorHubError('Connector is not added', 404)
     const promise = this.probeMounted(id, connector)
     this.pendingProbes.set(id, promise)
@@ -259,7 +287,7 @@ export class ConnectorHubService {
   remount(id: string): Promise<ConnectorView> {
     return this.serialize(async () => {
       const config = await this.sync()
-      const connector = config.connectors[id]
+      const connector = getStoredConnector(config.connectors, id)
       if (!connector) throw new ConnectorHubError('Connector is not added', 404)
       if (!connector.enabled) throw new ConnectorHubError('Enable the connector before remounting', 409)
       if (this.reauthRequired.has(id)) throw new ConnectorHubError('Reauthorization is required before remounting', 409)
@@ -272,30 +300,71 @@ export class ConnectorHubService {
     return this.serialize(async () => {
       await this.sync()
       const current = await this.store.read()
-      if (!current.connectors[id]) throw new ConnectorHubError('Connector is not added', 404)
+      if (!getStoredConnector(current.connectors, id)) throw new ConnectorHubError('Connector is not added', 404)
       if (enabled && this.reauthRequired.has(id)) throw new ConnectorHubError('Reauthorization is required before enabling', 409)
       this.bumpConfiguration(id)
-      const next = await this.store.update(draft => { draft.connectors[id].enabled = enabled })
-      const connector = next.connectors[id]
+      const next = await this.store.update(draft => {
+        const target = getStoredConnector(draft.connectors, id)
+        if (!target) throw new ConnectorHubError('Connector is not added', 404)
+        target.enabled = enabled
+      })
+      const connector = getStoredConnector(next.connectors, id)
+      if (!connector) throw new ConnectorHubError('Connector is not added', 404)
       if (enabled) await this.mounts.remount(id, connector)
       else await this.mounts.unmount(id)
       return this.view(id, connector)
     })
   }
 
+  setToolPolicy(id: string, input: ConnectorToolPolicy): Promise<ConnectorView> {
+    return this.serialize(async () => {
+      const normalized = validateToolPolicy(input, 'toolPolicy', message => new ConnectorHubError(message))
+      const config = await this.sync()
+      const existing = getStoredConnector(config.connectors, id)
+      if (!existing) throw new ConnectorHubError('Connector is not added', 404)
+      this.bumpConfiguration(id)
+      try {
+        const next = await this.store.update(draft => {
+          const target = getStoredConnector(draft.connectors, id)
+          if (!target) throw new ConnectorHubError('Connector is not added', 404)
+          if (normalized === undefined) delete target.toolPolicy
+          else target.toolPolicy = structuredClone(normalized)
+        })
+        const connector = getStoredConnector(next.connectors, id)
+        if (!connector) throw new ConnectorHubError('Connector is not added', 404)
+        if (connector.enabled && !this.reauthRequired.has(id)) {
+          const mount = await this.mounts.remount(id, connector)
+          if (mount.status === 'failed') {
+            throw new ConnectorHubError(mount.error ?? 'MCP client mount failed', 502)
+          }
+        }
+        return this.view(id, connector)
+      } catch (error) {
+        await this.store.write(config).catch(() => {})
+        if (existing.enabled && !this.reauthRequired.has(id)) {
+          await this.mounts.remount(id, existing).catch(() => {})
+        }
+        throw error
+      }
+    })
+  }
+
   remove(id: string): Promise<{ removed: true }> {
     return this.serialize(async () => {
       const config = await this.sync()
-      const connector = config.connectors[id]
+      const connector = getStoredConnector(config.connectors, id)
       if (!connector) throw new ConnectorHubError('Connector is not added', 404)
       const secret = await this.secrets.read(id).catch(() => null)
       this.bumpConfiguration(id)
       await this.oauth?.cancelConnector(id)
       await this.mounts.unmount(id)
       await this.secrets.delete(id)
-      await this.store.update(draft => { delete draft.connectors[id] })
+      await this.store.update(draft => {
+        if (Object.hasOwn(draft.connectors, id)) delete draft.connectors[id]
+      })
       this.reauthRequired.delete(id)
       this.probes.delete(id)
+      this.gateway.clearDiscoveredTools?.(id)
       if (connector.auth.type === 'oauth' && secret && 'tokens' in secret) {
         await this.oauthTokens?.revoke(id, connector, secret).catch(() => {})
       }
@@ -334,18 +403,47 @@ export class ConnectorHubService {
       connectors: { [id]: connector },
     }, catalogResult.catalog) : [])
     const catalogUpdate = currentUpdates.find(update => update.id === id) ?? null
+    const toolPolicy = normalizeToolPolicy(connector.toolPolicy) ?? null
+    const availableTools = this.availableTools(id, connector)
     return {
       ...mount,
       catalogRevision: connector.catalogRevision,
       addedAt: connector.addedAt,
       remote: { ...connector.remote, url: redactUrl(connector.remote.url) },
       auth: structuredClone(connector.auth),
+      toolPolicy,
+      availableTools,
       lastProbe: probe,
       account,
       catalogUpdate: catalogUpdate
         ? { kind: catalogUpdate.kind, fields: [...catalogUpdate.fields] }
         : null,
     }
+  }
+
+  private availableTools(id: string, connector: StoredConnector): ConnectorToolInfo[] {
+    const discovered = this.gateway.getDiscoveredTools?.(id) ?? []
+    const byName = new Map<string, UpstreamToolSummary>(discovered.map(tool => [tool.name, tool]))
+    for (const disabled of connector.toolPolicy?.disabledTools ?? []) {
+      if (!byName.has(disabled)) byName.set(disabled, { name: disabled })
+    }
+    const knownReadOnlyTools = connector.remote.probe
+      ? new Set([connector.remote.probe.tool])
+      : undefined
+    return [...byName.values()]
+      .sort((left, right) => left.name.localeCompare(right.name))
+      .map(tool => {
+        const evaluation = evaluateToolPolicy(tool, connector.toolPolicy, {
+          knownReadOnlyTools,
+          discovered: true,
+        })
+        return {
+          name: tool.name,
+          publicName: publicToolName(id, tool.name),
+          description: tool.description ?? null,
+          ...evaluation,
+        }
+      })
   }
 
   private async unmounted(id: string): Promise<ConnectorMountSnapshot> {
@@ -361,4 +459,17 @@ export class ConnectorHubService {
     this.queue = result.then(() => undefined, () => undefined)
     return result
   }
+}
+
+const MAX_PUBLIC_NAME_LENGTH = 64
+const INVALID_NAME_CHARS = /[^A-Za-z0-9_-]/g
+const HASH_LENGTH = 12
+
+/** Mirrors @deepseek-ai/dsh-mcp-client publicToolName naming invariants. */
+function publicToolName(serverName: string, rawName: string): string {
+  const joined = `mcp__${serverName}__${rawName}`
+  const normalized = joined.replace(INVALID_NAME_CHARS, '_')
+  if (normalized === joined && normalized.length <= MAX_PUBLIC_NAME_LENGTH) return normalized
+  const hash = createHash('sha256').update(`${serverName}\0${rawName}`).digest('hex').slice(0, HASH_LENGTH)
+  return `${normalized.slice(0, MAX_PUBLIC_NAME_LENGTH - HASH_LENGTH - 1)}_${hash}`
 }

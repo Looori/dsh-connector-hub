@@ -112,7 +112,12 @@ async function probeCandidateCredential(
     secrets,
   })
   try {
-    return await probeConnector(id, gateway.endpoint(id), { ...options, probe: connector.remote.probe })
+    const probeDisabled = connector.remote.probe !== undefined
+      && connector.toolPolicy?.disabledTools?.includes(connector.remote.probe.tool) === true
+    return await probeConnector(id, gateway.endpoint(id), {
+      ...options,
+      probe: probeDisabled ? undefined : connector.remote.probe,
+    })
   } finally {
     await gateway.close()
   }

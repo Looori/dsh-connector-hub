@@ -1,11 +1,11 @@
 import type { Catalog, CatalogUpdate } from '../shared/catalog'
-import type { ConnectorConfig } from '../shared/config'
+import { getStoredConnector, type ConnectorConfig } from '../shared/config'
 
 export function catalogUpdates(config: ConnectorConfig, catalog: Catalog): CatalogUpdate[] {
   const updates: CatalogUpdate[] = []
   const catalogIds = new Set(catalog.connectors.map(item => item.id))
   for (const item of catalog.connectors) {
-    const stored = config.connectors[item.id]
+    const stored = getStoredConnector(config.connectors, item.id)
     if (!stored) continue
     const fields: string[] = []
     compareValues(stored.remote, item.remote, 'remote', fields)

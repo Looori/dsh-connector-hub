@@ -81,7 +81,8 @@ function view(overrides: Partial<ConnectorView> = {}): ConnectorView {
     id: 'amap', enabled: true, status: 'connected', phase: 'active', generation: 1,
     mountedAt: '2026-11-03T08:00:00.000Z', tools: ['mcp__amap__maps_geo'], error: null, errorCode: null,
     catalogRevision: 'test.1', addedAt: '2026-11-03T08:00:00.000Z',
-    remote: amap.remote, auth: amap.auth, lastProbe: null, catalogUpdate: null,
+    remote: amap.remote, auth: amap.auth, toolPolicy: null, availableTools: [],
+    lastProbe: null, catalogUpdate: null,
     ...overrides,
   }
 }
@@ -119,6 +120,7 @@ function apiFixture(
     probe: vi.fn().mockImplementation(async id => connectors.find(connector => connector.id === id) ?? view({ id })),
     remount: vi.fn().mockImplementation(async id => view({ id })),
     setEnabled: vi.fn().mockImplementation(async (id, enabled) => view({ id, enabled, status: enabled ? 'connected' : 'disabled' })),
+    setToolPolicy: vi.fn().mockImplementation(async (id, toolPolicy) => view({ id, toolPolicy })),
     remove: vi.fn().mockResolvedValue({ removed: true }),
   }
   return api
@@ -601,5 +603,93 @@ describe('connector hub browser UI', () => {
     expect(await screen.findByText('OAuth 重新授权成功。')).toBeTruthy()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 2000 })
     expect(within(screen.getByTestId('mine-row-notion')).getAllByText('New workspace').length).toBeGreaterThan(0)
+  })
+
+  it('configures read-only guardrail and per-tool permissions and displays policy badges', async () => {
+    const initial = view({
+      availableTools: [
+        {
+          name: 'delete_place', publicName: 'mcp__amap__delete_place', description: 'Delete saved place',
+          readOnly: false, reason: 'annotation-destructive', allowed: true, blockedBy: null,
+        },
+        {
+          name: 'maps_geo', publicName: 'mcp__amap__maps_geo', description: 'Geocode address',
+          readOnly: true, reason: 'name-read-only', allowed: true, blockedBy: null,
+        },
+        {
+          name: 'maps_weather', publicName: 'mcp__amap__maps_weather', description: 'Query weather',
+          readOnly: true, reason: 'name-read-only', allowed: true, blockedBy: null,
+        },
+      ],
+    })
+    const saved = view({
+      toolPolicy: { readOnly: true, disabledTools: ['maps_weather'] },
+      tools: ['mcp__amap__maps_geo'],
+      availableTools: [
+        {
+          name: 'delete_place', publicName: 'mcp__amap__delete_place', description: 'Delete saved place',
+          readOnly: false, reason: 'annotation-destructive', allowed: false, blockedBy: 'read-only',
+        },
+        {
+          name: 'maps_geo', publicName: 'mcp__amap__maps_geo', description: 'Geocode address',
+          readOnly: true, reason: 'name-read-only', allowed: true, blockedBy: null,
+        },
+        {
+          name: 'maps_weather', publicName: 'mcp__amap__maps_weather', description: 'Query weather',
+          readOnly: true, reason: 'name-read-only', allowed: false, blockedBy: 'disabled',
+        },
+      ],
+    })
+    const api = apiFixture([initial])
+    vi.mocked(api.listConnectors).mockResolvedValueOnce([initial]).mockResolvedValue([saved])
+    renderHub(api)
+    await screen.findByTestId('mine-row-amap')
+
+    await openActions()
+    await userEvent.click(screen.getByRole('menuitem', { name: '工具权限' }))
+    const dialog = screen.getByRole('dialog', { name: '工具权限' })
+    await userEvent.click(within(dialog).getByRole('switch', { name: zh.readOnlyGuardrail }))
+    expect(within(dialog).getByRole('switch', { name: 'delete_place' })).toHaveProperty('disabled', true)
+    expect(within(dialog).getByText(zh.toolBlockedByReadOnly)).toBeTruthy()
+    await userEvent.click(within(dialog).getByRole('switch', { name: 'maps_weather' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存并生效' }))
+
+    await waitFor(() => expect(api.setToolPolicy).toHaveBeenCalledWith('amap', {
+      readOnly: true,
+      disabledTools: ['maps_weather'],
+    }))
+    expect(await screen.findByText(zh.toolPermissionsSaved)).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const row = screen.getByTestId('mine-row-amap')
+    expect(within(row).getByText(zh.readOnlyBadge)).toBeTruthy()
+    expect(within(row).getByText('已拦截 2 个工具')).toBeTruthy()
+  })
+
+  it('ignores a stale background probe that settles after OAuth reauthorization completes', async () => {
+    const stale = oauthView({ status: 'reauth-required', tools: [], account: 'Old workspace' })
+    const reauthorized = oauthView({ status: 'connected', account: 'Fresh workspace' })
+    const api = apiFixture([stale])
+    let finishInitialProbe!: (value: ConnectorView) => void
+    vi.mocked(api.probe).mockImplementationOnce(() => new Promise(resolve => { finishInitialProbe = resolve }))
+    vi.mocked(api.listConnectors).mockResolvedValueOnce([stale]).mockResolvedValue([reauthorized])
+    vi.mocked(api.oauthStatus).mockResolvedValue({
+      attemptId: '00000000-0000-4000-8000-000000000001', connectorId: 'notion', status: 'success', error: null,
+    })
+    renderHub(api, { openWindow: () => null })
+    await screen.findByTestId('mine-row-notion')
+    expect(api.probe).toHaveBeenCalledTimes(1)
+
+    await openActions('Notion')
+    await userEvent.click(screen.getByRole('menuitem', { name: '重新授权' }))
+    await userEvent.click(screen.getByRole('button', { name: '前往授权' }))
+    expect(await screen.findByText('OAuth 重新授权成功。')).toBeTruthy()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 2000 })
+
+    // Now the stale initial probe settles with reauth-required; UI must remain connected.
+    finishInitialProbe(stale)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const row = screen.getByTestId('mine-row-notion')
+    expect(within(row).getByText(zh.connected)).toBeTruthy()
+    expect(within(row).queryByText(zh.reauthRequired)).toBeNull()
   })
 })

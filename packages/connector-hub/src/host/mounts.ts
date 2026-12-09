@@ -1,6 +1,7 @@
 import type { Context, Fiber } from '@deepseek-ai/cordis'
 import * as defaultMcpClient from '@deepseek-ai/dsh-mcp-client'
-import type { StoredConnector } from '../shared/config'
+import { getStoredConnector, type StoredConnector } from '../shared/config'
+import { normalizeToolPolicy } from '../shared/tool-policy'
 import {
   deriveConnectorStatus,
   type ConnectorStatus,
@@ -95,7 +96,7 @@ export class MountManager {
   reconcile(connectors: Readonly<Record<string, StoredConnector>>): Promise<void> {
     return this.serialize(async () => {
       for (const id of [...this.mounts.keys()]) {
-        if (!connectors[id]?.enabled) await this.unmountInternal(id)
+        if (!getStoredConnector(connectors, id)?.enabled) await this.unmountInternal(id)
       }
       for (const [id, connector] of Object.entries(connectors)) {
         if (!connector.enabled) continue
@@ -228,8 +229,15 @@ export function phaseOf(fiber: Fiber | undefined): MountPhase {
 }
 
 function sameMountConfig(left: StoredConnector, right: StoredConnector): boolean {
-  return JSON.stringify({ remote: left.remote, auth: left.auth })
-    === JSON.stringify({ remote: right.remote, auth: right.auth })
+  return JSON.stringify({
+    remote: left.remote,
+    auth: left.auth,
+    toolPolicy: normalizeToolPolicy(left.toolPolicy) ?? null,
+  }) === JSON.stringify({
+    remote: right.remote,
+    auth: right.auth,
+    toolPolicy: normalizeToolPolicy(right.toolPolicy) ?? null,
+  })
 }
 
 function mountErrorCode(message: string): ConnectorMountErrorCode | undefined {

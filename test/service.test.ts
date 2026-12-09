@@ -296,6 +296,82 @@ describe('ConnectorHubService API Key lifecycle', () => {
     await expect(fixture.service.connectApiKey('amap', undefined, { applyCatalogUpdate: true }))
       .rejects.toMatchObject({ status: 400 })
   })
+
+  it('persists toolPolicy, remounts, preserves policy across Key rotation and catalog updates, and rolls back mount failure', async () => {
+    const discovered = [
+      { name: 'get_weather', description: 'Check weather', annotations: { readOnlyHint: true } },
+      { name: 'delete_place', description: 'Delete saved place', annotations: { destructiveHint: true } },
+    ]
+    const fixture = await startFixture({ discoveredTools: () => discovered })
+    await fixture.service.connectApiKey('amap', 'api-secret')
+    expect(fixture.context.fibers).toHaveLength(1)
+
+    const restricted = await fixture.service.setToolPolicy('amap', { readOnly: true, disabledTools: [] })
+    expect(restricted.toolPolicy).toEqual({ readOnly: true })
+    expect(restricted.availableTools).toEqual([
+      expect.objectContaining({ name: 'delete_place', allowed: false, blockedBy: 'read-only', readOnly: false }),
+      expect.objectContaining({ name: 'get_weather', allowed: true, blockedBy: null, readOnly: true }),
+    ])
+    expect(fixture.context.fibers).toHaveLength(2)
+    expect(fixture.context.fibers[0].disposed).toBe(true)
+
+    // Key rotation and catalog updates preserve existing toolPolicy.
+    await fixture.service.connectApiKey('amap', 'rotated-secret')
+    expect((await fixture.store.read()).connectors.amap.toolPolicy).toEqual({ readOnly: true })
+    fixture.catalogValue.connectors[0].remote.url = 'https://example.com/v2/mcp'
+    fixture.catalogValue.revision = '2026-12-09.1'
+    await fixture.service.refreshCatalog()
+    const applied = await fixture.service.connectApiKey('amap', undefined, { applyCatalogUpdate: true })
+    expect(applied.toolPolicy).toEqual({ readOnly: true })
+    expect((await fixture.store.read()).connectors.amap.toolPolicy).toEqual({ readOnly: true })
+
+    // Failed remount rolls back connectors.json to the prior policy.
+    fixture.context.failMounts = true
+    await expect(fixture.service.setToolPolicy('amap', { readOnly: false, disabledTools: [] }))
+      .rejects.toThrow('simulated mount failure')
+    expect((await fixture.store.read()).connectors.amap.toolPolicy).toEqual({ readOnly: true })
+    fixture.context.failMounts = false
+
+    // Clearing policy removes toolPolicy from disk cleanly.
+    const cleared = await fixture.service.setToolPolicy('amap', { readOnly: false, disabledTools: [] })
+    expect(cleared.toolPolicy).toBeNull()
+    expect((await fixture.store.read()).connectors.amap.toolPolicy).toBeUndefined()
+  })
+
+  it('rejects prototype keys like "constructor" with 404 without mutating Object', async () => {
+    const fixture = await startFixture()
+    await expect(fixture.service.setToolPolicy('constructor', { readOnly: true })).rejects.toMatchObject({ status: 404 })
+    await expect(fixture.service.setEnabled('constructor', true)).rejects.toMatchObject({ status: 404 })
+    await expect(fixture.service.remount('constructor')).rejects.toMatchObject({ status: 404 })
+    await expect(fixture.service.probe('constructor')).rejects.toMatchObject({ status: 404 })
+    await expect(fixture.service.remove('constructor')).rejects.toMatchObject({ status: 404 })
+    expect('toolPolicy' in Object).toBe(false)
+    expect('enabled' in Object).toBe(false)
+  })
+
+  it('does not resurrect a cleared toolPolicy when an in-flight OAuth flow finishes', async () => {
+    let completeOAuth!: (secret: { v: 1, tokens: { access_token: string, expires_at: number } }) => Promise<void>
+    const oauth = {
+      start: async (_id, _candidate, complete) => {
+        completeOAuth = complete
+        return { attemptId: 'attempt-1', authorizationUrl: 'https://example.com/authorize' }
+      },
+    }
+    const fixture = await startFixture({ oauth })
+    await fixture.service.connectApiKey('amap', 'old-secret')
+    await fixture.store.update(draft => {
+      draft.connectors.amap.auth = {
+        type: 'oauth', scope: 'read', clientId: 'cid', callbackPath: '/oauth/callback/amap', portPolicy: 'random',
+      }
+      draft.connectors.amap.toolPolicy = { readOnly: true }
+    })
+    await fixture.service.startOAuth('amap')
+    await fixture.service.setToolPolicy('amap', { readOnly: false, disabledTools: [] })
+    expect((await fixture.store.read()).connectors.amap.toolPolicy).toBeUndefined()
+
+    await completeOAuth({ v: 1, tokens: { access_token: 'fresh', expires_at: Date.now() + 60_000 } })
+    expect((await fixture.store.read()).connectors.amap.toolPolicy).toBeUndefined()
+  })
 })
 
 async function startFixture(options = {}) {
@@ -310,7 +386,11 @@ async function startFixture(options = {}) {
   const store = new ConnectorStore(home)
   const secrets = new MemorySecretStore()
   const context = fakeContext()
-  const gateway = { endpoint: id => ({ url: `http://127.0.0.1:40000/c/${id}/mcp`, headers: { 'X-Connector-Hub-Key': 'hub' } }) }
+  const gateway = {
+    endpoint: id => ({ url: `http://127.0.0.1:40000/c/${id}/mcp`, headers: { 'X-Connector-Hub-Key': 'hub' } }),
+    getDiscoveredTools: options.discoveredTools ?? (() => []),
+    clearDiscoveredTools: () => {},
+  }
   const mounts = new MountManager({ context, gateway, mcpClient: {} })
   const service = new ConnectorHubService({
     catalog: catalogService,

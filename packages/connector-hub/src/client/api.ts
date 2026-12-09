@@ -1,5 +1,6 @@
 import type { CatalogUpdate } from '../shared/catalog'
 import type { EntryPlacement } from '../shared/entry-placement'
+import type { ConnectorToolPolicy } from '../shared/tool-policy'
 import type { CatalogResult } from '../host/catalog'
 import type { OAuthAttemptView, OAuthStartResult } from '../host/oauth'
 import type { CatalogUpdateApplicationOptions, ConnectorView } from '../host/service'
@@ -18,6 +19,7 @@ export interface ConnectorHubApi {
   probe(id: string): Promise<ConnectorView>
   remount(id: string): Promise<ConnectorView>
   setEnabled(id: string, enabled: boolean): Promise<ConnectorView>
+  setToolPolicy(id: string, policy: ConnectorToolPolicy): Promise<ConnectorView>
   remove(id: string): Promise<{ removed: true }>
 }
 
@@ -68,6 +70,11 @@ export function createConnectorHubApi(fetchImpl: FetchImplementation = globalThi
     probe: id => post<ConnectorView>('probe', { id }),
     remount: id => post<ConnectorView>('remount', { id }),
     setEnabled: (id, enabled) => post<ConnectorView>('set-enabled', { id, enabled }),
+    setToolPolicy: (id, policy) => post<ConnectorView>('set-tool-policy', {
+      id,
+      readOnly: policy.readOnly === true,
+      disabledTools: policy.disabledTools ?? [],
+    }),
     remove: id => post<{ removed: true }>('remove', { id }),
   }
 }

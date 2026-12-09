@@ -47,8 +47,12 @@ export class OAuthTokenRefresher {
 
   async afterUnauthorized(id: string, connector: StoredConnector, failed: OAuthSecret): Promise<OAuthSecret> {
     if (!failed.tokens.refresh_token) {
-      await this.requireReauth(id)
-      throw new OAuthReauthorizationError('OAuth access token was rejected; reauthorization is required')
+      return withFileLock(this.lockDirectory, id, async () => {
+        const latest = await this.readOAuthSecret(id)
+        if (latest.tokens.access_token !== failed.tokens.access_token) return latest
+        await this.requireReauth(id)
+        throw new OAuthReauthorizationError('OAuth access token was rejected; reauthorization is required')
+      })
     }
     return this.refreshWithLock(id, connector, failed)
   }
@@ -97,6 +101,10 @@ export class OAuthTokenRefresher {
         return next
       } catch (error) {
         if (isInvalidGrant(error)) {
+          const current = await this.secrets.read(id).catch(() => null)
+          if (current && 'tokens' in current && current.tokens.access_token !== latest.tokens.access_token) {
+            return current
+          }
           await this.requireReauth(id)
           throw new OAuthReauthorizationError('OAuth refresh token was rejected; reauthorization is required')
         }

@@ -17,6 +17,7 @@ describe('Host routes', () => {
       ['/api/connector-hub/oauth-cancel', 'POST'],
       ['/api/connector-hub/remount', 'POST'],
       ['/api/connector-hub/set-enabled', 'POST'],
+      ['/api/connector-hub/set-tool-policy', 'POST'],
       ['/api/connector-hub/probe', 'POST'],
       ['/api/connector-hub/remove', 'POST'],
     ])
@@ -129,6 +130,32 @@ describe('Host routes', () => {
     expect(service.remove).not.toHaveBeenCalled()
   })
 
+  it('validates set-tool-policy bodies strictly and forwards normalized policies', async () => {
+    const { service, routes } = routeFixture()
+    service.setToolPolicy.mockResolvedValue({ id: 'amap', toolPolicy: { readOnly: true, disabledTools: ['a'] } })
+    const route = routes.find(route => route.path.endsWith('/set-tool-policy'))
+
+    expect((await route.fetch(new Request('http://localhost', {
+      method: 'POST', body: JSON.stringify({ id: 'amap', readOnly: 'yes' }),
+    }))).status).toBe(400)
+    expect((await route.fetch(new Request('http://localhost', {
+      method: 'POST', body: JSON.stringify({ id: 'amap', readOnly: true, url: 'https://evil.example' }),
+    }))).status).toBe(400)
+    expect((await route.fetch(new Request('http://localhost', {
+      method: 'POST', body: JSON.stringify({ id: 'amap', disabledTools: [''] }),
+    }))).status).toBe(400)
+    expect(service.setToolPolicy).not.toHaveBeenCalled()
+
+    const ok = await route.fetch(new Request('http://localhost', {
+      method: 'POST', body: JSON.stringify({ id: 'amap', readOnly: true, disabledTools: ['b', 'a', 'b'] }),
+    }))
+    expect(ok.status).toBe(200)
+    expect(service.setToolPolicy).toHaveBeenCalledExactlyOnceWith('amap', {
+      readOnly: true,
+      disabledTools: ['a', 'b'],
+    })
+  })
+
   it('returns safe JSON errors with the service status code', async () => {
     const { service, routes } = routeFixture()
     service.remove.mockRejectedValue(new ConnectorHubError('Unknown connector; key=secret', 404))
@@ -144,7 +171,7 @@ function routeFixture() {
   const service = {
     getCatalog: vi.fn(), refreshCatalog: vi.fn(), listConnectors: vi.fn(),
     connectApiKey: vi.fn(), startOAuth: vi.fn(), oauthStatus: vi.fn(), cancelOAuth: vi.fn(),
-    remount: vi.fn(), setEnabled: vi.fn(), probe: vi.fn(), remove: vi.fn(),
+    remount: vi.fn(), setEnabled: vi.fn(), setToolPolicy: vi.fn(), probe: vi.fn(), remove: vi.fn(),
   }
   // Capture registrations through the same effect/register boundary used in production.
   const context = {

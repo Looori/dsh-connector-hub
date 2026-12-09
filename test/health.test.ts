@@ -71,6 +71,18 @@ describe('probeConnector', () => {
     expect(result.error).toBe('MCP probe timed out after 30 ms')
     expect(result.durationMs).toBeLessThan(1000)
   })
+
+  it('skips a user-disabled remote.probe tool during candidate credential probing so Key rotation never self-locks', async () => {
+    const fixture = await startFixture('header', { toolError: true })
+    const connector = {
+      ...fixture.connector,
+      remote: { ...fixture.connector.remote, probe: { tool: 'weiyun.list', arguments: { limit: 1 } } },
+      toolPolicy: { disabledTools: ['weiyun.list'] },
+    }
+    const result = await probeApiKeyConnector('test-map', connector, 'api-secret')
+    expect(result.ok).toBe(true)
+    expect(fixture.methods).toEqual(['initialize', 'tools/list'])
+  })
 })
 
 async function startFixture(mode, options = {}) {

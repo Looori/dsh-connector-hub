@@ -52,7 +52,7 @@ GitHub uses device authorization and shows a one-time code in the authorization 
 
 Enter the raw credential shown by the provider. For services that require Bearer authentication, the gateway adds the prefix and avoids duplicating it if already present.
 
-Connected tools are mounted at the profile root and become available to sessions in that profile. You can probe, remount, disable, re-enable, replace credentials, or remove a connector from **Yours**.
+Connected tools are mounted at the profile root and become available to sessions in that profile. You can probe, remount, configure **Tool permissions** (gateway-level read-only guardrails and per-tool allow/disable controls), disable, re-enable, replace credentials, or remove a connector from **Yours**.
 
 ## Credential storage and network behavior
 
@@ -60,6 +60,7 @@ Connected tools are mounted at the profile root and become available to sessions
 - Non-secret configuration is stored in `$DSH_HOME/connector-hub/connectors.json` and shared across profiles.
 - OAuth access tokens refresh automatically. Concurrent Desktop and dsh web processes coordinate refreshes to avoid invalidating each other's rotated refresh tokens.
 - MCP clients connect through a loopback-only credential gateway. Credentials are injected there and are not written into MCP client configuration.
+- Optional **Read-only guardrail** and per-tool filters are enforced directly in the local credential gateway: blocked tools are stripped from `tools/list` responses and hard-blocked on `tools/call` before requests or credentials leave your machine.
 - Upstream URLs and authentication settings come from the curated catalog. The API does not accept arbitrary user-supplied URLs.
 
 Removing a connector deletes its local credential. Where supported, the plugin also makes a best-effort remote token revocation request.

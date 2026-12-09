@@ -36,6 +36,13 @@
       "title": "Brain-Body autonomous engineering architecture with OIDC two-stage release",
       "status": "accepted",
       "summary": "Adopt Hybrid Mode (Scheme B) over a repository-native .autonomy/ protocol so cloud GitHub Actions owns 24x7 sensing, constitution gates, OIDC canary->latest releases, site sync, and rollback, while the Brain engine can switch to Cloud-Only (Scheme A) with zero protocol changes."
+    },
+    {
+      "id": "ADR-006",
+      "date": "2026-12-09",
+      "title": "Gateway-level read-only tool guardrails and per-connector tool permissions",
+      "status": "accepted",
+      "summary": "Enforce optional per-connector toolPolicy ({ readOnly, disabledTools }) inside the local loopback credential gateway in two fail-closed layers: filter tools/list responses (JSON and SSE) so blocked tools never reach DSH or model context, and hard-block disallowed tools/call requests (single and batch) before credential injection or upstream forwarding. Persist toolPolicy cleanly in connectors.json schemaVersion 1 (default allow-all for full backward compatibility), preserve it across key rotations, OAuth reauthorizations, and catalog updates, reconcile across processes, and expose a bilingual Tool Permissions modal in the Yours view."
     }
   ],
   "lessons": [
@@ -68,6 +75,16 @@
       "id": "LES-006",
       "area": "github-app",
       "summary": "GitHub App installation tokens do not return user-style permissions objects on GET /repos/{owner}/{repo}; verify cross-repo installation scope via GET /installation/repositories."
+    },
+    {
+      "id": "LES-007",
+      "area": "ci-and-concurrency",
+      "summary": "Running build.mjs concurrently inside parallel Vitest E2E files clobbers packages/connector-hub/lib/* while sibling tests install the package, and hardcoding registry.npmmirror.com stalls US CI runners. Build once in Vitest globalSetup, inherit npm_config_registry from the environment, sequence-guard UI refresh/probe updates so stale polls never overwrite post-OAuth state, and verify the keychain token has not rotated before marking reauth-required."
+    },
+    {
+      "id": "LES-008",
+      "area": "gateway-security",
+      "summary": "When enforcing JSON-RPC policies in the local gateway, never forward raw request bytes or rely on plain toLowerCase() / bracket lookups: re-serialize canonical JSON to defeat duplicate-key differentials, reject non-ASCII envelope keys and Unicode SimpleFold variants (e.g. U+017F) targeting Go encoding/json decoders, normalize SSE BOM and bare CR frames, reload connectors.json on disk changes for cross-process enforcement, and always guard connector map lookups with Object.hasOwn() to block prototype keys like constructor."
     }
   ]
 }

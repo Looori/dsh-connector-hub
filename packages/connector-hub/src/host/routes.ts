@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { isEntryPlacement } from '../shared/entry-placement'
+import { validateToolPolicy } from '../shared/tool-policy'
 import { OAuthFlowError } from './oauth'
 import { safeErrorMessage } from './redact'
 import { ConnectorHubError, type ConnectorHubService } from './service'
@@ -79,6 +80,18 @@ export function registerHostRoutes(
       const body = await jsonBody(request, ['id', 'enabled'])
       if (typeof body.enabled !== 'boolean') throw new ConnectorHubError('enabled must be a boolean')
       return service.setEnabled(stringId(body.id), body.enabled)
+    }),
+    route('/api/connector-hub/set-tool-policy', 'POST', async request => {
+      const body = await jsonBody(request, ['id'], ['readOnly', 'disabledTools'])
+      const policy = validateToolPolicy(
+        {
+          ...(Object.hasOwn(body, 'readOnly') ? { readOnly: body.readOnly } : {}),
+          ...(Object.hasOwn(body, 'disabledTools') ? { disabledTools: body.disabledTools } : {}),
+        },
+        'toolPolicy',
+        message => new ConnectorHubError(message),
+      )
+      return service.setToolPolicy(stringId(body.id), policy ?? {})
     }),
     route('/api/connector-hub/probe', 'POST', async request => {
       const body = await jsonBody(request, ['id'])

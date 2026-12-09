@@ -1,5 +1,7 @@
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
-import { networkInterfaces } from 'node:os'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { networkInterfaces, tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -7,6 +9,8 @@ import {
   MAX_REQUEST_BODY_BYTES,
 } from '../packages/connector-hub/src/host/gateway'
 import { MemorySecretStore } from '../packages/connector-hub/src/host/secrets'
+import { ConnectorStore } from '../packages/connector-hub/src/host/store'
+import { getStoredConnector } from '../packages/connector-hub/src/shared/config'
 
 const cleanups = []
 
@@ -248,6 +252,366 @@ describe('CredentialGateway', () => {
     expect(new URL(proxyRequests[0].url).hostname).not.toBe('127.0.0.1')
     expect(fixture.requests).toHaveLength(1)
   })
+
+  it('enforces read-only and disabledTools guardrails on tools/list (JSON and SSE) and blocks tools/call pre-upstream', async () => {
+    const tools = [
+      { name: 'echo', description: 'Read-only echo', annotations: { readOnlyHint: true } },
+      { name: 'get_status', description: 'Read status' },
+      { name: 'delete_record', description: 'Delete data', annotations: { destructiveHint: true } },
+      { name: 'ambiguous_op', description: 'Opaque operation' },
+    ]
+    let sseListMode = false
+    const fixture = await startFixture('header', {
+      toolPolicy: { readOnly: true, disabledTools: ['get_status'] },
+      upstreamHandler: async (request, response) => {
+        const chunks: Buffer[] = []
+        for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        const msg = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        if (msg.method === 'tools/list') {
+          const payload = { jsonrpc: '2.0', id: msg.id, result: { tools } }
+          if (sseListMode) {
+            response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+            response.write('event: message\n')
+            response.write(`data: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/ping' })}\n\n`)
+            response.end(`event: message\ndata: ${JSON.stringify(payload)}\n\n`)
+            return
+          }
+          response.writeHead(200, { 'content-type': 'application/json' })
+          response.end(JSON.stringify(payload))
+          return
+        }
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'ok' }] } }))
+      },
+    })
+    const endpoint = fixture.gateway.endpoint('test')
+
+    // Calling even a read-only-looking tool BEFORE tools/list fails closed under readOnly mode.
+    const preDiscovery = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'echo', arguments: {} } }),
+    })
+    expect(preDiscovery.status).toBe(200)
+    expect((await preDiscovery.json()).error.message).toContain('unverified tool')
+    expect(fixture.requests).toHaveLength(0)
+
+    // Layer 1 JSON: tools/list discovers all 4 tools and filters down to only `echo`.
+    const listRes = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    })
+    expect(listRes.status).toBe(200)
+    expect((await listRes.json()).result.tools.map((t: { name: string }) => t.name)).toEqual(['echo'])
+    expect(fixture.gateway.getDiscoveredTools('test').map(t => t.name)).toEqual([
+      'ambiguous_op', 'delete_record', 'echo', 'get_status',
+    ])
+
+    // Layer 1 SSE: filters SSE tools/list while keeping server notifications intact.
+    sseListMode = true
+    const sseRes = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json', accept: 'text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }),
+    })
+    expect(sseRes.status).toBe(200)
+    const sseText = await sseRes.text()
+    expect(sseText).toContain('notifications/ping')
+    expect(sseText).toContain('"echo"')
+    expect(sseText).not.toContain('"delete_record"')
+    expect(sseText).not.toContain('"get_status"')
+    expect(sseText).not.toContain('"ambiguous_op"')
+
+    // Layer 2: blocked tools never hit upstream; allowed tool succeeds; batch poisoning rejected whole.
+    const beforeCalls = fixture.requests.length
+    for (const blockedName of ['delete_record', 'get_status', 'ambiguous_op', 'unlisted_tool']) {
+      const blocked = await fetch(endpoint.url, {
+        method: 'POST',
+        headers: { ...endpoint.headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: blockedName } }),
+      })
+      expect(blocked.status).toBe(200)
+      expect((await blocked.json()).error.code).toBe(-32602)
+    }
+    const poisonedBatch = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify([
+        { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'echo' } },
+        { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'delete_record' } },
+      ]),
+    })
+    expect(poisonedBatch.status).toBe(200)
+    const batchErrors = await poisonedBatch.json()
+    expect(batchErrors).toHaveLength(2)
+    expect(batchErrors.every((item: { error?: { code: number } }) => item.error?.code === -32602)).toBe(true)
+
+    const malformed = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: '{not-valid-json',
+    })
+    expect(malformed.status).toBe(400)
+    expect(fixture.requests).toHaveLength(beforeCalls)
+
+    // Tool name containing a secret-like Bearer string is redacted in policy errors.
+    const secretNameRes = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'Bearer super-secret-tok' } }),
+    })
+    const secretBody = await secretNameRes.text()
+    expect(secretBody).not.toContain('super-secret-tok')
+
+    // Allowed read-only tool still forwards cleanly.
+    const allowed = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 14, method: 'tools/call', params: { name: 'echo' } }),
+    })
+    expect(allowed.status).toBe(200)
+    expect((await allowed.json()).result.content[0].text).toBe('ok')
+    expect(fixture.requests).toHaveLength(beforeCalls + 1)
+  })
+
+  it('fails closed with 502 when upstream tools/list returns unparseable content under an active policy', async () => {
+    const fixture = await startFixture('none', {
+      toolPolicy: { readOnly: true },
+      upstreamHandler: async (request, response) => {
+        for await (const _chunk of request) { /* drain */ }
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end('{broken-json')
+      },
+    })
+    const endpoint = fixture.gateway.endpoint('test')
+    const res = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    })
+    expect(res.status).toBe(502)
+  })
+
+  it('blocks parser-differential attacks (case-variant keys, duplicate keys, DELETE bodies, non-UTF-8 charset, padded tool names)', async () => {
+    const rawBodies: string[] = []
+    const fixture = await startFixture('header', {
+      toolPolicy: { disabledTools: ['delete_record'] },
+      upstreamHandler: async (request, response) => {
+        const chunks: Buffer[] = []
+        for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        const text = Buffer.concat(chunks).toString('utf8')
+        rawBodies.push(text)
+        const msg = JSON.parse(text)
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id ?? null, result: {} }))
+      },
+    })
+    const endpoint = fixture.gateway.endpoint('test')
+
+    // Case-variant JSON envelope/params keys and method casing must be rejected pre-upstream.
+    for (const payload of [
+      '{"jsonrpc":"2.0","id":1,"Method":"tools/call","params":{"name":"delete_record"}}',
+      '{"jsonrpc":"2.0","id":1,"method":"tools/call","Params":{"name":"delete_record"}}',
+      '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","Name":"delete_record"}}',
+      '{"jsonrpc":"2.0","id":1,"method":"TOOLS/CALL","params":{"name":"delete_record"}}',
+      '{"jsonrpc":"2.0","id":1,"method":"Tools/List"}',
+      '{"jsonrpc":"2.0","method":"tools/list"}',
+      '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo"},"param\\u017f":{"name":"delete_record"}}',
+      '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","argument\\u017f":{}}}',
+      '{"jsonrpc":"2.0","id":1,"method":"tool\\u017f/call","params":{"name":"delete_record"}}',
+    ]) {
+      const res = await fetch(endpoint.url, {
+        method: 'POST',
+        headers: { ...endpoint.headers, 'content-type': 'application/json' },
+        body: payload,
+      })
+      expect(res.status).toBe(400)
+    }
+
+    // DELETE with a smuggled body is rejected pre-upstream.
+    const deleteWithBody = await fetch(endpoint.url, {
+      method: 'DELETE',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_record"}}',
+    })
+    expect(deleteWithBody.status).toBe(400)
+
+    // Non-UTF-8 charset is rejected pre-upstream.
+    const utf16 = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json; charset=utf-16' },
+      body: '{"jsonrpc":"2.0","id":1,"method":"ping"}',
+    })
+    expect(utf16.status).toBe(400)
+
+    // Whitespace-padded disabled tool name is rejected pre-upstream.
+    const padded = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: ' delete_record ' } }),
+    })
+    expect(padded.status).toBe(200)
+    expect((await padded.json()).error.code).toBe(-32602)
+    expect(rawBodies).toHaveLength(0)
+
+    // Duplicate-key payload: gateway forwards canonical re-serialized JSON with only the validated key.
+    const dupRes = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: '{"jsonrpc":"2.0","id":3,"method":"tools/call","method":"ping","params":{"name":"delete_record"}}',
+    })
+    expect(dupRes.status).toBe(200)
+    expect(rawBodies).toHaveLength(1)
+    expect(rawBodies[0]).not.toContain('"tools/call"')
+    expect(JSON.parse(rawBodies[0]).method).toBe('ping')
+  })
+
+  it('hardens Layer 1 tools/list against SSE BOM, bare CR, id: null, id mismatch, secret descriptions, and >2048 tools', async () => {
+    let mode: 'bom' | 'cr' | 'mismatch' | 'overflow' = 'bom'
+    const fixture = await startFixture('none', {
+      toolPolicy: { readOnly: true },
+      upstreamHandler: async (request, response) => {
+        const chunks: Buffer[] = []
+        for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        const msg = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        const tools = [
+          { name: 'echo', description: `Safe tool Bearer leaked-secret-token ${'x'.repeat(600)}`, annotations: { readOnlyHint: true } },
+          { name: 'delete_all', description: 'Danger', annotations: { destructiveHint: true } },
+        ]
+        if (mode === 'bom') {
+          response.writeHead(200, { 'content-type': 'text/event-stream' })
+          response.end(`\uFEFFdata: ${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools } })}\n\n`)
+          return
+        }
+        if (mode === 'cr') {
+          response.writeHead(200, { 'content-type': 'text/event-stream' })
+          response.end(`event: message\rdata: ${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools } })}\r\r`)
+          return
+        }
+        if (mode === 'mismatch') {
+          response.writeHead(200, { 'content-type': 'application/json' })
+          response.end(JSON.stringify({ jsonrpc: '2.0', id: 'wrong-id', result: { tools } }))
+          return
+        }
+        const manyTools = Array.from({ length: 2055 }, (_, i) => ({
+          name: `get_item_${i}`,
+          annotations: { readOnlyHint: true },
+        }))
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: manyTools } }))
+      },
+    })
+    const endpoint = fixture.gateway.endpoint('test')
+
+    // SSE leading UTF-8 BOM + id: null request must still filter out delete_all.
+    const bomRes = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: null, method: 'tools/list' }),
+    })
+    expect(bomRes.status).toBe(200)
+    const bomText = await bomRes.text()
+    expect(bomText).toContain('"echo"')
+    expect(bomText).not.toContain('"delete_all"')
+
+    // Discovered description is redacted and capped at 512 chars.
+    const discoveredEcho = fixture.gateway.getDiscoveredTools('test').find(t => t.name === 'echo')
+    expect(discoveredEcho?.description).toBeTruthy()
+    expect(discoveredEcho!.description!).not.toContain('leaked-secret-token')
+    expect(discoveredEcho!.description!.length).toBeLessThanOrEqual(512)
+
+    // SSE bare CR line endings must still filter out delete_all.
+    mode = 'cr'
+    const crRes = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    })
+    expect(crRes.status).toBe(200)
+    const crText = await crRes.text()
+    expect(crText).toContain('"echo"')
+    expect(crText).not.toContain('"delete_all"')
+
+    // Mismatched response id fails closed with 502 instead of leaking unfiltered tools.
+    mode = 'mismatch'
+    const mismatchRes = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }),
+    })
+    expect(mismatchRes.status).toBe(502)
+
+    // Tools beyond MAX_DISCOVERED_TOOLS (2048) are omitted from filtered tools/list for Layer 1/2 parity.
+    mode = 'overflow'
+    const overflowRes = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list' }),
+    })
+    expect(overflowRes.status).toBe(200)
+    expect((await overflowRes.json()).result.tools).toHaveLength(2048)
+  })
+
+  it('enforces cross-process connectors.json toolPolicy changes immediately via store.reloadIfChanged', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'connector-hub-gw-sync-'))
+    cleanups.push(() => rm(home, { recursive: true, force: true }))
+    const upstreamCalls: string[] = []
+    const upstream = createServer(async (request, response) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      const msg = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      if (msg.method === 'tools/call') upstreamCalls.push(String(msg.params?.name ?? ''))
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [] } }))
+    })
+    await listen(upstream)
+    cleanups.push(() => closeServer(upstream))
+    const remoteUrl = `http://127.0.0.1:${upstream.address().port}/mcp`
+
+    const storeA = new ConnectorStore(home)
+    const storeB = new ConnectorStore(home)
+    const baseConnector = {
+      catalogRevision: '2026-12-09.1',
+      remote: { type: 'streamable-http' as const, url: remoteUrl },
+      auth: { type: 'none' as const },
+      enabled: true,
+      addedAt: '2026-12-09T00:00:00.000Z',
+    }
+    await storeA.write({ schemaVersion: 1, connectors: { demo: baseConnector } })
+    const gateway = await CredentialGateway.start({
+      getConnector: async id => {
+        const { config } = await storeA.reloadIfChanged()
+        return getStoredConnector(config.connectors, id)
+      },
+      secrets: new MemorySecretStore(),
+    })
+    cleanups.push(() => gateway.close())
+    const endpoint = gateway.endpoint('demo')
+
+    // Initially allowed; then Process B writes disabledTools to connectors.json on disk.
+    await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'delete_page' } }),
+    })
+    expect(upstreamCalls).toEqual(['delete_page'])
+
+    await storeB.write({
+      schemaVersion: 1,
+      connectors: { demo: { ...baseConnector, toolPolicy: { disabledTools: ['delete_page'] } } },
+    })
+
+    // Very next call on Process A's gateway must immediately block without restarting or opening UI.
+    const blocked = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'delete_page' } }),
+    })
+    expect(blocked.status).toBe(200)
+    expect((await blocked.json()).error.code).toBe(-32602)
+    expect(upstreamCalls).toEqual(['delete_page'])
+  })
 })
 
 async function startFixture(mode, options = {}) {
@@ -279,6 +643,7 @@ async function startFixture(mode, options = {}) {
     },
     enabled: true,
     addedAt: '2026-11-03T08:00:00.000Z',
+    ...(options.toolPolicy === undefined ? {} : { toolPolicy: options.toolPolicy }),
   }
   const secrets = new MemorySecretStore()
   if (mode === 'oauth') {

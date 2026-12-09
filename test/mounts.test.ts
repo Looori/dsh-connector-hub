@@ -188,6 +188,13 @@ describe('MountManager', () => {
       .find(item => item.id === 'amap').status).toBe('disabled')
     expect(manager.list({ amap: { ...changedAmap, enabled: false }, notion })
       .find(item => item.id === 'notion').status).toBe('connected')
+
+    const restrictedNotion = { ...notion, toolPolicy: { readOnly: true } }
+    await manager.reconcile({ amap: { ...changedAmap, enabled: false }, notion: restrictedNotion })
+    await delay(0)
+    expect(fibers[3].disposed).toBe(true)
+    expect(mountedConfigs).toHaveLength(5)
+    expect(mountedConfigs[4].serverName).toBe('notion')
   })
 
   it('combines probe health and registry availability into connector status', async () => {

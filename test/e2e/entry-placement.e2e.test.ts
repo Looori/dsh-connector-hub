@@ -19,8 +19,7 @@ it('moves the connector entry from plugin details and retains the selection acro
   { timeout: 150_000 }, async () => {
     const temporary = await mkdtemp(resolve(tmpdir(), 'connector-entry-e2e-'))
     const store = new ConnectorStore(temporary)
-    const env = { ...process.env, DSH_HOME: temporary, NO_COLOR: '1', CI: '1',
-      npm_config_registry: 'https://registry.npmmirror.com' }
+    const env = { ...process.env, DSH_HOME: temporary, NO_COLOR: '1', CI: '1' }
     const command = dshExecutable ?? process.execPath
     const prefix = dshExecutable === undefined ? [dshBin] : []
     const patch = resolve(temporary, 'e2e.patch.yml')
@@ -74,8 +73,7 @@ it('moves the connector entry from plugin details and retains the selection acro
         '- id: ui-settings-models', '  config:', '    credentialOnboarding: false', '',
       ].join('\n'), 'utf8')
 
-      await run(process.execPath, ['build.mjs'], { cwd: packageDir, env, timeout: 30_000 })
-      await run(command, [...prefix, 'plugin', '--profile', 'web', 'add', packageDir], { cwd: root, env, timeout: 90_000 })
+      await run(command, [...prefix, 'plugin', '--profile', 'web', 'add', packageDir], { cwd: root, env, timeout: 120_000 })
       const url = await startWeb()
       expect((await fetch(new URL('/api/connector-hub/entry-placement', url))).status).toBe(401)
       browser = await chromium.launch(existsSync(chromePath) ? { executablePath: chromePath } : {})
@@ -130,6 +128,9 @@ it('moves the connector entry from plugin details and retains the selection acro
       expect(await third.sidebar.count()).toBe(0)
       expect(await readFile(store.filePath, 'utf8')).toBe(existingConfig)
       expect(pageErrors).toEqual([])
+    } catch (error) {
+      if (web) console.error(web.safeLogs())
+      throw error
     } finally {
       try { await browser?.close() } finally {
         await web?.stop()

@@ -80,6 +80,20 @@ describe('connector config parsing and migration', () => {
     expect(() => parseConnectorConfig(secret)).toThrow('credentials are not allowed')
   })
 
+  it('accepts valid toolPolicy settings and rejects malformed toolPolicy entries', () => {
+    const valid = configWith('amap')
+    valid.connectors.amap.toolPolicy = { readOnly: true, disabledTools: ['delete_file'] }
+    expect(parseConnectorConfig(valid)).toEqual(valid)
+
+    const badField = configWith('amap')
+    badField.connectors.amap.toolPolicy = { readOnly: true, extra: true }
+    expect(() => parseConnectorConfig(badField)).toThrow('unsupported field')
+
+    const badTools = configWith('amap')
+    badTools.connectors.amap.toolPolicy = { disabledTools: [''] }
+    expect(() => parseConnectorConfig(badTools)).toThrow('non-empty tool name')
+  })
+
   it('rejects malformed entries and credentials without echoing secret values', () => {
     const malformed = configWith('notion')
     malformed.connectors.notion.enabled = 'yes'
