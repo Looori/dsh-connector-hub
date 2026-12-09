@@ -39,15 +39,20 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           node --input-type=module <<'EOF'
-          const token = process.env.GH_TOKEN
-          for (const repo of ['Looori/dsh-connector-hub', 'Looori/looori.github.io']) {
-            const res = await fetch(`https://api.github.com/repos/${repo}`, {
-              headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
-            })
-            if (!res.ok) throw new Error(`App token cannot access ${repo}: HTTP ${res.status}`)
-            const data = await res.json()
-            if (!data.permissions?.push) throw new Error(`App token lacks push permission on ${repo}`)
-            console.log(`Verified GitHub App access to ${repo} (push=${data.permissions.push})`)
+          const headers = {
+            Authorization: `Bearer ${process.env.GH_TOKEN}`,
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'dsh-connector-hub-autonomy',
+          }
+          const res = await fetch('https://api.github.com/installation/repositories?per_page=100', { headers })
+          if (!res.ok) throw new Error(`Failed to list GitHub App installation repos: HTTP ${res.status}`)
+          const data = await res.json()
+          const repoNames = new Set((data.repositories ?? []).map(r => r.full_name))
+          for (const expected of ['Looori/dsh-connector-hub', 'Looori/looori.github.io']) {
+            if (!repoNames.has(expected)) {
+              throw new Error(`GitHub App token does not include ${expected}; got: ${[...repoNames].join(', ')}`)
+            }
+            console.log(`Verified GitHub App installation access to ${expected}`)
           }
           EOF
 

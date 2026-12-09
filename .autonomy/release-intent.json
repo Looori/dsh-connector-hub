@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "init-0.3.4",
-  "mode": "idle",
-  "version": "0.3.4",
-  "tier": 0,
+  "id": "oidc-verify-2026-12-09",
+  "mode": "canary-only",
+  "version": "0.3.5",
+  "tier": 1,
   "notes": {
-    "zh": "初始化自治发布状态（当前线上稳定版 0.3.4）。",
-    "en": "Initial idle release intent (current stable version 0.3.4)."
+    "zh": "验证 npm OIDC Trusted Publishing 与自动 canary 干净安装闭环（不改动 latest）。",
+    "en": "Verify npm OIDC Trusted Publishing and clean-room canary install pipeline (leaves latest untouched)."
   }
 }

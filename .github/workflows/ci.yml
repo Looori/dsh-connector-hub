@@ -20,9 +20,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: https://registry.npmmirror.com
       - run: corepack enable
-      - run: pnpm install --frozen-lockfile --registry=https://registry.npmmirror.com
+      - run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
       - name: Run machine-enforced constitution check
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -51,9 +50,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: https://registry.npmmirror.com
       - run: corepack enable
-      - run: pnpm install --frozen-lockfile --registry=https://registry.npmmirror.com
+      - run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
       - run: pnpm exec playwright install chromium
       - name: Install DSH matrix version
         run: |
