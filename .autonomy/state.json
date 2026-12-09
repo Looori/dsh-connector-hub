@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "status": "active",
   "runtimeBase": "hybrid-b",
-  "lastStableVersion": "0.3.4",
-  "lastProcessedIntentId": "oidc-verify-2026-12-09",
+  "lastStableVersion": "0.4.0",
+  "lastProcessedIntentId": "rel-2026-12-09-0.4.0-r2",
   "consecutiveFailures": 0,
-  "lastUpdatedAt": "2026-12-09T07:25:00.000Z",
+  "lastUpdatedAt": "2026-12-09T09:09:06.192Z",
   "activeHorizon": "H2-gateway-guardrails"
 }
