@@ -1,0 +1,181 @@
+name: Autonomy Sentinel
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/autonomy-sentinel.yml'
+      - '.autonomy/watchlist.json'
+      - 'scripts/autonomy/cockpit-build.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: autonomy-sentinel
+  cancel-in-progress: false
+
+jobs:
+  sentinel:
+    name: Dual-Repo Auth, Health Probe & Cockpit Sync
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint cross-repo GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.AUTONOMY_APP_ID }}
+          private-key: ${{ secrets.AUTONOMY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: |
+            dsh-connector-hub
+            looori.github.io
+
+      - name: Verify cross-repo GitHub App permissions
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          node --input-type=module <<'EOF'
+          const token = process.env.GH_TOKEN
+          for (const repo of ['Looori/dsh-connector-hub', 'Looori/looori.github.io']) {
+            const res = await fetch(`https://api.github.com/repos/${repo}`, {
+              headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
+            })
+            if (!res.ok) throw new Error(`App token cannot access ${repo}: HTTP ${res.status}`)
+            const data = await res.json()
+            if (!data.permissions?.push) throw new Error(`App token lacks push permission on ${repo}`)
+            console.log(`Verified GitHub App access to ${repo} (push=${data.permissions.push})`)
+          }
+          EOF
+
+      - name: Checkout dsh-connector-hub
+        uses: actions/checkout@v4
+        with:
+          path: repo
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Checkout looori.github.io
+        uses: actions/checkout@v4
+        with:
+          repository: Looori/looori.github.io
+          path: site
+          token: ${{ steps.app-token.outputs.token }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: corepack enable
+      - name: Install dependencies
+        working-directory: repo
+        run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
+
+      - name: Verify constitution & frozen site channels
+        working-directory: repo
+        run: node scripts/autonomy/constitution-check.mjs --site ../site
+
+      - name: Probe upstream DSH & MCP SDK releases
+        working-directory: repo
+        run: node scripts/autonomy/probe-upstream.mjs --output "$RUNNER_TEMP/upstream.json"
+
+      - name: Probe curated catalog & watchlist (cloud vantage)
+        working-directory: repo
+        run: node scripts/autonomy/probe-catalog.mjs --vantage cloud --output "$RUNNER_TEMP/health.json"
+
+      - name: Build static Autonomy Cockpit into site checkout
+        working-directory: repo
+        run: |
+          node scripts/autonomy/cockpit-build.mjs \
+            --target ../site \
+            --health "$RUNNER_TEMP/health.json" \
+            --upstream "$RUNNER_TEMP/upstream.json"
+
+      - name: Re-verify frozen site channels after cockpit build
+        working-directory: repo
+        run: node scripts/autonomy/constitution-check.mjs --site ../site
+
+      - name: Publish Autonomy Cockpit to looori.github.io
+        if: vars.AUTONOMY_MODE != 'paused'
+        working-directory: site
+        run: |
+          git config user.name "dsh-connector-hub-autonomy[bot]"
+          git config user.email "66784394+Looori@users.noreply.github.com"
+          git add dsh-connector-hub/index.html dsh-connector-hub/status.json
+          if git diff --cached --quiet; then
+            echo "No cockpit changes to publish."
+            exit 0
+          fi
+          git commit -m "Autonomy: update dsh-connector-hub cockpit & health radar"
+          git push origin main
+
+      - name: Verify live Cockpit status.json SHA-256
+        if: vars.AUTONOMY_MODE != 'paused'
+        working-directory: repo
+        run: |
+          node scripts/autonomy/release-helpers.mjs verify-live \
+            --url "https://looori.github.io/dsh-connector-hub/status.json" \
+            --file "../site/dsh-connector-hub/status.json" \
+            --attempts 18 --delay 10000
+
+      - name: Open or update upstream alert issue if needed
+        if: vars.AUTONOMY_MODE != 'paused'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { readFileSync } from 'node:fs'
+          const upstream = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/upstream.json`, 'utf8'))
+          if (!upstream.alerts?.length) {
+            console.log('No upstream compatibility alerts.')
+            process.exit(0)
+          }
+          const token = process.env.GH_TOKEN
+          const headers = {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/vnd.github+json',
+            'Content-Type': 'application/json',
+          }
+          const listRes = await fetch('https://api.github.com/repos/Looori/dsh-connector-hub/issues?state=open&labels=autonomy:upstream-alert', { headers })
+          const existing = listRes.ok ? await listRes.json() : []
+          const title = '[Autonomy] Upstream DSH compatibility alert'
+          const body = [
+            'Detected upstream release alert during daily sentinel scan:',
+            '',
+            ...upstream.alerts.map(a => `- ${a}`),
+            '',
+            `- ` + '`dsh@latest`' + `: ${upstream.upstream.dsh.distTags.latest ?? 'n/a'}`,
+            `- ` + '`dsh@next`' + `: ${upstream.upstream.dsh.distTags.next ?? 'n/a'}`,
+            `- Declared engines: ` + '`' + upstream.declaredEnginesDsh + '`',
+          ].join('\n')
+          if (existing.length === 0) {
+            const createRes = await fetch('https://api.github.com/repos/Looori/dsh-connector-hub/issues', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({ title, body, labels: ['autonomy:upstream-alert'] }),
+            })
+            if (!createRes.ok) throw new Error(`Failed to open alert issue: HTTP ${createRes.status}`)
+            console.log('Opened upstream compatibility alert issue.')
+          } else {
+            console.log(`Upstream alert issue #${existing[0].number} already open.`)
+          }
+          EOF
+
+  upstream-next-smoke:
+    name: Daily DSH next Regression Smoke
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
+      - run: pnpm exec playwright install chromium
+      - name: Install @deepseek-ai/dsh@next
+        run: |
+          npm install --prefix "$RUNNER_TEMP/dsh-next" "@deepseek-ai/dsh@next" --registry=https://registry.npmjs.org
+          echo "DSH_BIN=$RUNNER_TEMP/dsh-next/node_modules/@deepseek-ai/dsh/lib/bin.js" >> "$GITHUB_ENV"
+      - run: pnpm test

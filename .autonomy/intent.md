@@ -1,0 +1,30 @@
+# Autonomy Intent (North Star)
+
+`dsh-connector-hub` is a community-maintained, autonomously evolved connector hub for DeepSeek Harness (DSH).
+
+## Mission
+
+Make connecting DeepSeek Harness to high-value remote MCP services effortless, transparent, and secure by default — without requiring upstream DSH forks and without exposing user credentials.
+
+## Guiding Principles
+
+1. **Security boundary first**: Credentials stay exclusively in the OS keychain and local loopback credential gateway. Catalog updates never silently redirect existing user credentials.
+2. **Real verification over guesswork**: Never mark unverified capabilities as verified. Separate protocol-level health probes, simulated E2E, and real read-only verification clearly.
+3. **Gateway as architectural leverage**: Because all connector traffic flows through the local credential gateway, prefer gateway-level capabilities (read-only tool guardrails, client-credentials refresh, diagnostics, retry/circuit-breaking) over invasive host assumptions.
+4. **Backward compatibility**: Preserve published connector IDs and legacy catalog channels (`v1`, `v2`). Introduce breaking catalog fields only under new channels or safe optional extensions.
+5. **Radical transparency**: Record every architectural decision, health signal, red-team audit, and release outcome publicly in the repository and live status cockpit.
+
+## Strategic Roadmap Horizons
+
+- **Horizon 1 (Autonomous Operations)**: OIDC zero-secret canary → latest release train, automatic rollback, dual-vantage (cloud + CN local) daily health probes, upstream DSH drift sentinel, live public cockpit.
+- **Horizon 2 (High-Leverage Product Capabilities)**:
+  - Gateway-level read-only tool guardrails & per-connector tool allow/deny filters;
+  - Per-session connector toggles (`agent/created` + `agent.ctx.tools.restrict()`);
+  - OAuth 2.0 Client Credentials flow for short-lived enterprise MCP tokens;
+  - Cross-platform keychain & test matrix (macOS, Linux, Windows with 2.5 KiB credential chunking);
+  - Automatic startup reconnect with bounded backoff & actionable diagnostics (port conflict, refresh failure);
+  - Controlled Bring-Your-Own (BYO) remote MCP connector sandbox with explicit trust badges.
+- **Horizon 3 (Self-Growing Ecosystem)**:
+  - Tiered catalog (`preview` / `verified`) with automated community PR verification;
+  - Expanding curated remote MCP catalog across productivity, engineering, data, design, and local services;
+  - Dogfooding: autonomous maintenance agents using `dsh-connector-hub` themselves.

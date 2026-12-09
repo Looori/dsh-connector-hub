@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-09",
+  "decisions": [
+    {
+      "id": "ADR-001",
+      "date": "2026-11-02",
+      "title": "Local loopback credential gateway + shared public OAuth clients",
+      "status": "accepted",
+      "summary": "Keep all tokens and API keys in the OS keychain and inject them through an authenticated 127.0.0.1 gateway so token refresh never remounts mcp-client and secrets never enter DSH configs or logs."
+    },
+    {
+      "id": "ADR-002",
+      "date": "2026-11-06",
+      "title": "Explicit user confirmation for catalog remote/auth updates",
+      "status": "accepted",
+      "summary": "Existing connections snapshot remote and auth config at connect time. Catalog drift never silently redirects credentials; users inspect field diffs and confirm before reconnecting."
+    },
+    {
+      "id": "ADR-003",
+      "date": "2026-11-25",
+      "title": "Optional read-only tool probe for endpoints that authenticate only on tool calls",
+      "status": "accepted",
+      "summary": "Support catalog-declared read-only remote.probe calls during validation so invalid credentials are rejected before persisting to keychain, with strict token redaction on error summaries."
+    },
+    {
+      "id": "ADR-004",
+      "date": "2026-12-01",
+      "title": "Configurable connector entry placement (Plugins tab vs native sidebar)",
+      "status": "accepted",
+      "summary": "Allow instant mutually-exclusive switching between Plugins tab and left sidebar via plugins.bundle.config, persisted across restarts."
+    },
+    {
+      "id": "ADR-005",
+      "date": "2026-12-09",
+      "title": "Brain-Body autonomous engineering architecture with OIDC two-stage release",
+      "status": "accepted",
+      "summary": "Adopt Hybrid Mode (Scheme B) over a repository-native .autonomy/ protocol so cloud GitHub Actions owns 24x7 sensing, constitution gates, OIDC canary->latest releases, site sync, and rollback, while the Brain engine can switch to Cloud-Only (Scheme A) with zero protocol changes."
+    }
+  ],
+  "lessons": [
+    {
+      "id": "LES-001",
+      "area": "oauth",
+      "summary": "Notion currently accepts random loopback ports via RFC 8252 matching; monitor OAuth metadata and health probes so we can switch portPolicy to fixed 43117 immediately if Notion tightens redirect matching."
+    },
+    {
+      "id": "LES-002",
+      "area": "auth-probe",
+      "summary": "Some MCP providers (e.g., Tencent Weiyun) accept initialize and tools/list even with invalid tokens and echo tokens inside tool errors. Always validate via read-only remote.probe where needed and redact echoed tokens."
+    },
+    {
+      "id": "LES-003",
+      "area": "oauth",
+      "summary": "Some OAuth providers require an explicit RFC 8707 resource parameter (e.g., QCC) or fail on second concurrent token refresh (Canva); add chaos/regression tests for multi-refresh rotation."
+    },
+    {
+      "id": "LES-004",
+      "area": "release",
+      "summary": "npm OIDC Trusted Publishing with actions/setup-node must omit registry-url (or strip empty _authToken from .npmrc) and use npm >= 11.5.1 so ambient OIDC token exchange succeeds cleanly."
+    }
+  ]
+}

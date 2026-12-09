@@ -1,0 +1,119 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-09",
+  "frozenCatalogChannels": {
+    "v1": {
+      "path": "dsh-connector-hub/catalog/v1/index.json",
+      "sha256": "34145cfd9bbced6dd34977df7b92b44932a39bb56c9307606b7e4a21634c438a"
+    },
+    "v2": {
+      "path": "dsh-connector-hub/catalog/v2/index.json",
+      "sha256": "1bcb870be571286d0967376aa7155c7a7ea4ad004e2573e1baad2108b336dd0a"
+    }
+  },
+  "frozenConnectorIds": [
+    "notion",
+    "xmind-cn",
+    "amap",
+    "baidu-map",
+    "tencent-docs",
+    "qcc",
+    "github",
+    "gitee",
+    "tencent-maps",
+    "flight-master",
+    "didi",
+    "wind-stock",
+    "variflight",
+    "tencent-meeting",
+    "wecom-messaging",
+    "kuaidi100",
+    "ifind-mcp",
+    "tencent-weiyun",
+    "canva",
+    "camscanner-mcp"
+  ],
+  "packageInvariants": {
+    "name": "dsh-connector-hub",
+    "repositoryUrl": "git+https://github.com/Looori/dsh-connector-hub.git",
+    "repositoryDirectory": "packages/connector-hub",
+    "bundlePatch": "./cordis.patch.yml",
+    "clientPlatform": "web",
+    "requiredExports": [
+      ".",
+      "./client",
+      "./package.json"
+    ],
+    "optionalPeers": [
+      "@deepseek-ai/dsh-home-paths",
+      "@deepseek-ai/dsh-mcp-client"
+    ],
+    "maxIconBytes": 8192
+  },
+  "securityRules": {
+    "requireHttpsRemotes": true,
+    "forbidCatalogSecrets": true,
+    "requireExplicitUpdateForRemoteOrAuthDrift": true,
+    "forbiddenCommitPathPrefixes": [
+      ".dsh/",
+      "docs/",
+      "AGENTS.md",
+      "CLAUDE.md"
+    ],
+    "secretScanIgnorePrefixes": [
+      "test/",
+      "poc/"
+    ]
+  },
+  "riskTiers": {
+    "tier0": {
+      "description": "Low-risk catalog metadata, docs, autonomy state/signals, tests, and static cockpit updates.",
+      "pathPrefixes": [
+        "README",
+        "LICENSE",
+        ".autonomy/",
+        "catalog/connectors/",
+        "catalog/index.yaml",
+        "packages/connector-hub/README",
+        "packages/connector-hub/catalog/index.json",
+        "test/"
+      ],
+      "requiresNpmRelease": false,
+      "requiresRedTeamSignoff": false
+    },
+    "tier1": {
+      "description": "Routine bug fixes, DSH compatibility patches, UI refinements, and scripts/workflow updates.",
+      "pathPrefixes": [
+        "packages/connector-hub/src/client/",
+        "packages/connector-hub/src/shared/",
+        "packages/connector-hub/package.json",
+        "scripts/",
+        "market/",
+        "catalog/scripts/",
+        ".github/workflows/"
+      ],
+      "requiresNpmRelease": true,
+      "requiresRedTeamSignoff": true
+    },
+    "tier2": {
+      "description": "Security-critical host runtime, credential gateway, OAuth/secrets, catalog schema, or cross-platform architecture.",
+      "pathPrefixes": [
+        "packages/connector-hub/src/host/",
+        "packages/connector-hub/cordis.patch.yml",
+        "packages/connector-hub/build.mjs",
+        "catalog/schema/",
+        "package.json"
+      ],
+      "requiresNpmRelease": true,
+      "requiresRedTeamSignoff": true
+    }
+  },
+  "releasePolicy": {
+    "publishChannel": "latest",
+    "requireCanaryVerificationBeforeLatest": true,
+    "autoRollbackLatestOnPostPublishFailure": true,
+    "maxConsecutiveFailuresBeforeCooldown": 2,
+    "pauseVariable": "AUTONOMY_MODE",
+    "pauseValue": "paused"
+  }
+}

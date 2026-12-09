@@ -1,0 +1,87 @@
+name: Catalog Auto-Sync
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'catalog/**'
+      - 'packages/connector-hub/catalog/index.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catalog-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Validate & Publish Catalog v3
+    if: vars.AUTONOMY_MODE != 'paused'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint cross-repo GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.AUTONOMY_APP_ID }}
+          private-key: ${{ secrets.AUTONOMY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: |
+            dsh-connector-hub
+            looori.github.io
+
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+          token: ${{ steps.app-token.outputs.token }}
+
+      - uses: actions/checkout@v4
+        with:
+          repository: Looori/looori.github.io
+          path: site
+          token: ${{ steps.app-token.outputs.token }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: corepack enable
+      - working-directory: repo
+        run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
+
+      - name: Run constitution & determinism checks
+        working-directory: repo
+        run: |
+          node scripts/autonomy/constitution-check.mjs --site ../site
+          pnpm catalog:build
+          git diff --exit-code packages/connector-hub/catalog/index.json
+
+      - name: Publish catalog v3 & refresh Cockpit
+        working-directory: repo
+        run: |
+          node catalog/scripts/publish.mjs --target ../site --channel v3
+          node scripts/autonomy/cockpit-build.mjs --target ../site
+          node scripts/autonomy/constitution-check.mjs --site ../site
+
+      - name: Push updated catalog v3 to looori.github.io
+        working-directory: site
+        run: |
+          git config user.name "dsh-connector-hub-autonomy[bot]"
+          git config user.email "66784394+Looori@users.noreply.github.com"
+          git add dsh-connector-hub/catalog/v3/index.json dsh-connector-hub/index.html dsh-connector-hub/status.json
+          if git diff --cached --quiet; then
+            echo "Catalog v3 is already up to date on looori.github.io."
+            exit 0
+          fi
+          REV=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("dsh-connector-hub/catalog/v3/index.json","utf8")).revision)')
+          git commit -m "Autonomy: publish catalog v3 ${REV}"
+          git push origin main
+
+      - name: Verify live catalog v3 SHA-256
+        working-directory: repo
+        run: |
+          node scripts/autonomy/release-helpers.mjs verify-live \
+            --url "https://looori.github.io/dsh-connector-hub/catalog/v3/index.json" \
+            --file "../site/dsh-connector-hub/catalog/v3/index.json" \
+            --attempts 18 --delay 10000

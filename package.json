@@ -7,6 +7,10 @@
     "node": ">=24"
   },
   "scripts": {
+    "autonomy:cockpit": "node scripts/autonomy/cockpit-build.mjs",
+    "autonomy:constitution": "node scripts/autonomy/constitution-check.mjs",
+    "autonomy:probe-catalog": "node scripts/autonomy/probe-catalog.mjs",
+    "autonomy:probe-upstream": "node scripts/autonomy/probe-upstream.mjs",
     "build": "pnpm --filter dsh-connector-hub run build",
     "catalog:build": "node catalog/scripts/build.mjs",
     "market:build": "node market/build.mjs",

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "description": "Public official MCP endpoints tracked by daily probes for availability or onboarding readiness.",
+  "candidates": [
+    {
+      "id": "canva-refresh-watch",
+      "name": "Canva China OAuth Metadata Watch",
+      "url": "https://mcp.canva.cn/mcp",
+      "kind": "oauth",
+      "reason": "Track Canva China OAuth metadata and refresh stability improvements."
+    },
+    {
+      "id": "notion-cimd-watch",
+      "name": "Notion CIMD & OAuth Metadata Watch",
+      "url": "https://mcp.notion.com/mcp",
+      "kind": "oauth",
+      "clientMetadataUrl": "https://looori.github.io/dsh-connector-hub/oauth/notion/client.json",
+      "reason": "Detect any OAuth metadata or RFC 8252 loopback port policy changes."
+    }
+  ]
+}

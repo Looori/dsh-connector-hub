@@ -2,6 +2,28 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Release mode'
+        required: true
+        default: 'canary-only'
+        type: choice
+        options:
+          - canary-only
+          - full-release
+          - rollback
+      version:
+        description: 'Target semver version (e.g. 0.3.5; defaults to package.json / intent)'
+        required: false
+        type: string
+      rollback_version:
+        description: 'Version to restore latest dist-tag to when mode=rollback'
+        required: false
+        type: string
+  push:
+    branches: [main]
+    paths:
+      - '.autonomy/release-intent.json'
 
 permissions:
   contents: read
@@ -13,22 +35,317 @@ concurrency:
 
 jobs:
   publish:
+    name: Autonomous OIDC Release Train
+    if: vars.AUTONOMY_MODE != 'paused'
     runs-on: macos-latest
     environment: npm
     steps:
+      - name: Mint cross-repo GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.AUTONOMY_APP_ID }}
+          private-key: ${{ secrets.AUTONOMY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: |
+            dsh-connector-hub
+            looori.github.io
+
       - uses: actions/checkout@v4
+        with:
+          path: repo
+          token: ${{ steps.app-token.outputs.token }}
+
+      # Omit registry-url intentionally so setup-node does not write an empty _authToken into .npmrc
+      # that would block npm OIDC Trusted Publishing.
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
-      - run: corepack enable
-      - run: pnpm install --frozen-lockfile --registry=https://registry.npmmirror.com
-      - run: pnpm exec playwright install chromium
-      - run: pnpm test
-      - run: pnpm typecheck
-      - run: pnpm build
-      - run: npm pack ./packages/connector-hub --dry-run
-      - name: Publish to npm
-        run: npm publish ./packages/connector-hub --access public --provenance --registry=https://registry.npmjs.org
+
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+        run: |
+          npm --version
+          node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); if(maj<11||(maj===11&&(min<5||(min===5&&pat<1)))) process.exit(1)' "$(npm --version)" || npm install -g npm@latest
+          npm --version
+
+      - name: Resolve release plan
+        id: plan
+        working-directory: repo
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_ROLLBACK: ${{ inputs.rollback_version }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { appendFileSync, readFileSync } from 'node:fs'
+          const state = JSON.parse(readFileSync('.autonomy/state.json', 'utf8'))
+          const intent = JSON.parse(readFileSync('.autonomy/release-intent.json', 'utf8'))
+          const pkg = JSON.parse(readFileSync('packages/connector-hub/package.json', 'utf8'))
+          const out = (k, v) => appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`)
+
+          let shouldRun = false
+          let mode = 'idle'
+          let targetVersion = pkg.version
+          let rollbackVersion = state.lastStableVersion
+          let intentId = intent.id
+
+          if (process.env.EVENT_NAME === 'workflow_dispatch') {
+            shouldRun = true
+            mode = process.env.INPUT_MODE || 'canary-only'
+            targetVersion = (process.env.INPUT_VERSION || '').trim() || intent.version || pkg.version
+            rollbackVersion = (process.env.INPUT_ROLLBACK || '').trim() || state.lastStableVersion
+            intentId = `dispatch-${process.env.GITHUB_RUN_ID}`
+          } else {
+            const alreadyDone = intent.id === state.lastProcessedIntentId
+            const blockedByCooldown = state.status !== 'active' && intent.mode !== 'rollback'
+            if (intent.mode !== 'idle' && !alreadyDone && !blockedByCooldown) {
+              shouldRun = true
+              mode = intent.mode
+              targetVersion = intent.version || pkg.version
+              rollbackVersion = intent.rollbackVersion || state.lastStableVersion
+            } else {
+              console.log(`Skipping release push trigger (mode=${intent.mode}, alreadyDone=${alreadyDone}, state=${state.status})`)
+            }
+          }
+
+          out('should_run', String(shouldRun))
+          out('mode', mode)
+          out('target_version', targetVersion)
+          out('prev_stable', state.lastStableVersion)
+          out('rollback_version', rollbackVersion)
+          out('intent_id', intentId)
+          console.log(`Resolved plan: should_run=${shouldRun}, mode=${mode}, target=${targetVersion}, prev=${state.lastStableVersion}`)
+          EOF
+
+      - name: Execute emergency OIDC rollback
+        if: steps.plan.outputs.should_run == 'true' && steps.plan.outputs.mode == 'rollback'
+        run: |
+          npm dist-tag add "dsh-connector-hub@${{ steps.plan.outputs.rollback_version }}" latest --registry=https://registry.npmjs.org
+          npm dist-tag ls dsh-connector-hub --registry=https://registry.npmjs.org
+
+      - name: Install dependencies & verify pre-release gates
+        if: steps.plan.outputs.should_run == 'true' && (steps.plan.outputs.mode == 'canary-only' || steps.plan.outputs.mode == 'full-release')
+        working-directory: repo
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
+          pnpm exec playwright install chromium
+          pnpm run autonomy:constitution
+          pnpm test
+          pnpm typecheck
+          pnpm build
+
+      - name: Stage A — Publish canary to npm@next via OIDC & verify clean install
+        id: canary
+        if: steps.plan.outputs.should_run == 'true' && (steps.plan.outputs.mode == 'canary-only' || steps.plan.outputs.mode == 'full-release')
+        working-directory: repo
+        run: |
+          CANARY_VERSION=$(node scripts/autonomy/release-helpers.mjs canary-version --base "${{ steps.plan.outputs.target_version }}" --run "${{ github.run_number }}")
+          echo "canary_version=${CANARY_VERSION}" >> "$GITHUB_OUTPUT"
+          node -e '
+            const fs = require("node:fs");
+            const p = "packages/connector-hub/package.json";
+            const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
+            pkg.version = process.argv[1];
+            fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n");
+          ' "$CANARY_VERSION"
+          npm pack ./packages/connector-hub --dry-run
+          npm publish ./packages/connector-hub --tag next --access public --provenance --registry=https://registry.npmjs.org
+          git checkout -- packages/connector-hub/package.json
+          node scripts/autonomy/release-helpers.mjs registry-meta --package dsh-connector-hub --version "$CANARY_VERSION"
+          node scripts/autonomy/verify-npm-install.mjs --version "$CANARY_VERSION"
+          npm dist-tag ls dsh-connector-hub --registry=https://registry.npmjs.org
+
+      - name: Stage B — Promote to npm@latest via OIDC with automatic rollback circuit breaker
+        id: stable
+        if: steps.plan.outputs.should_run == 'true' && steps.plan.outputs.mode == 'full-release'
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          INTENT_ID: ${{ steps.plan.outputs.intent_id }}
+        run: |
+          export TARGET="${{ steps.plan.outputs.target_version }}"
+          export PREV="${{ steps.plan.outputs.prev_stable }}"
+          node -e '
+            const fs = require("node:fs");
+            const p = "packages/connector-hub/package.json";
+            const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
+            pkg.version = process.argv[1];
+            fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n");
+          ' "$TARGET"
+          pnpm build
+          npm pack ./packages/connector-hub --dry-run
+          npm publish ./packages/connector-hub --tag latest --access public --provenance --registry=https://registry.npmjs.org
+
+          set +e
+          node scripts/autonomy/release-helpers.mjs registry-meta --package dsh-connector-hub --version "$TARGET" > "$RUNNER_TEMP/release-meta.json"
+          META_RC=$?
+          if [ "$META_RC" -eq 0 ]; then
+            node scripts/autonomy/verify-npm-install.mjs --version "$TARGET"
+            VERIFY_RC=$?
+          else
+            VERIFY_RC=1
+          fi
+          set -e
+
+          if [ "$VERIFY_RC" -ne 0 ]; then
+            echo "::error::Post-publish verification failed for dsh-connector-hub@${TARGET}. Rolling back latest to ${PREV}!"
+            npm dist-tag add "dsh-connector-hub@${PREV}" latest --registry=https://registry.npmjs.org
+            git checkout -- packages/connector-hub/package.json
+            node --input-type=module <<'EOF'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          const state = JSON.parse(readFileSync('.autonomy/state.json', 'utf8'))
+          state.status = 'cooldown'
+          state.consecutiveFailures = (state.consecutiveFailures || 0) + 1
+          state.lastProcessedIntentId = process.env.INTENT_ID || state.lastProcessedIntentId
+          state.lastUpdatedAt = new Date().toISOString()
+          writeFileSync('.autonomy/state.json', JSON.stringify(state, null, 2) + '\n')
+          const intent = JSON.parse(readFileSync('.autonomy/release-intent.json', 'utf8'))
+          intent.mode = 'idle'
+          writeFileSync('.autonomy/release-intent.json', JSON.stringify(intent, null, 2) + '\n')
+          EOF
+            git config user.name "dsh-connector-hub-autonomy[bot]"
+            git config user.email "66784394+Looori@users.noreply.github.com"
+            git add .autonomy/state.json .autonomy/release-intent.json
+            git commit -m "Autonomy: enter cooldown after automatic rollback of ${TARGET}"
+            git push origin main
+            node --input-type=module <<'EOF'
+          const res = await fetch('https://api.github.com/repos/Looori/dsh-connector-hub/issues', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${process.env.GH_TOKEN}`,
+              Accept: 'application/vnd.github+json',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              title: `[Autonomy Incident] Automatic rollback of dsh-connector-hub@${process.env.TARGET}`,
+              body: `Post-publish clean-room verification failed for \`${process.env.TARGET}\`. Automatically reverted npm \`latest\` dist-tag to \`${process.env.PREV}\` and placed autonomy state into \`cooldown\`.\n\nWorkflow run: https://github.com/Looori/dsh-connector-hub/actions/runs/${process.env.GITHUB_RUN_ID}`,
+              labels: ['autonomy:incident'],
+            }),
+          })
+          if (!res.ok) console.error(`Warning: failed to create incident issue (HTTP ${res.status})`)
+          EOF
+            exit 1
+          fi
+
+      - name: Checkout looori.github.io for post-release sync
+        if: steps.plan.outputs.should_run == 'true' && steps.plan.outputs.mode == 'full-release'
+        uses: actions/checkout@v4
+        with:
+          repository: Looori/looori.github.io
+          path: site
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Record market release, update autonomy state & sync looori.github.io
+        if: steps.plan.outputs.should_run == 'true' && steps.plan.outputs.mode == 'full-release'
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TARGET_VERSION: ${{ steps.plan.outputs.target_version }}
+          INTENT_ID: ${{ steps.plan.outputs.intent_id }}
+        run: |
+          META_TS=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/release-meta.json", "utf8")).publishTimestamp)')
+          ENGINES=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("packages/connector-hub/package.json", "utf8")).engines.dsh)')
+          node scripts/autonomy/release-helpers.mjs record-release \
+            --releases market/releases.json \
+            --package dsh-connector-hub \
+            --version "$TARGET_VERSION" \
+            --timestamp "$META_TS" \
+            --engines "$ENGINES"
+          pnpm market:build
+          node --input-type=module <<'EOF'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          const state = JSON.parse(readFileSync('.autonomy/state.json', 'utf8'))
+          state.status = 'active'
+          state.lastStableVersion = process.env.TARGET_VERSION
+          state.lastProcessedIntentId = process.env.INTENT_ID
+          state.consecutiveFailures = 0
+          state.lastUpdatedAt = new Date().toISOString()
+          writeFileSync('.autonomy/state.json', JSON.stringify(state, null, 2) + '\n')
+          const intent = JSON.parse(readFileSync('.autonomy/release-intent.json', 'utf8'))
+          intent.mode = 'idle'
+          writeFileSync('.autonomy/release-intent.json', JSON.stringify(intent, null, 2) + '\n')
+          EOF
+
+          git config user.name "dsh-connector-hub-autonomy[bot]"
+          git config user.email "66784394+Looori@users.noreply.github.com"
+          git add packages/connector-hub/package.json market/releases.json market/index.json .autonomy/state.json .autonomy/release-intent.json
+          git commit -m "Autonomy: release dsh-connector-hub@${TARGET_VERSION}"
+          git push origin main
+
+          node catalog/scripts/publish.mjs --target ../site --channel v3
+          node market/publish.mjs --target ../site
+          node scripts/autonomy/cockpit-build.mjs --target ../site
+          node scripts/autonomy/constitution-check.mjs --site ../site
+
+          cd ../site
+          git config user.name "dsh-connector-hub-autonomy[bot]"
+          git config user.email "66784394+Looori@users.noreply.github.com"
+          git add dsh-connector-hub/catalog/v3/index.json dsh-connector-hub/plugin dsh-connector-hub/index.html dsh-connector-hub/status.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Autonomy: publish dsh-connector-hub ${TARGET_VERSION} catalog, market & cockpit"
+            git push origin main
+          fi
+
+          cd ../repo
+          node scripts/autonomy/release-helpers.mjs verify-live \
+            --url "https://looori.github.io/dsh-connector-hub/plugin/index.json" \
+            --file "../site/dsh-connector-hub/plugin/index.json" \
+            --attempts 18 --delay 10000
+
+          node --input-type=module <<'EOF'
+          import { readFileSync } from 'node:fs'
+          const intent = JSON.parse(readFileSync('.autonomy/release-intent.json', 'utf8'))
+          const version = process.env.TARGET_VERSION
+          const body = [
+            intent.notes?.zh || `自主发布 dsh-connector-hub@${version}。`,
+            '',
+            intent.notes?.en || `Autonomous release of dsh-connector-hub@${version}.`,
+            '',
+            `- npm: \`dsh-connector-hub@${version}\` (OIDC Trusted Publishing with provenance)`,
+            `- Cockpit: https://looori.github.io/dsh-connector-hub/`,
+          ].join('\n')
+          const res = await fetch('https://api.github.com/repos/Looori/dsh-connector-hub/releases', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${process.env.GH_TOKEN}`,
+              Accept: 'application/vnd.github+json',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              tag_name: `v${version}`,
+              target_commitish: 'main',
+              name: `v${version}`,
+              body,
+              draft: false,
+              prerelease: false,
+            }),
+          })
+          if (!res.ok) throw new Error(`Failed to create GitHub Release: HTTP ${res.status}`)
+          console.log(`Created GitHub Release v${version}`)
+          EOF
+
+      - name: Reset canary release intent if triggered by push
+        if: steps.plan.outputs.should_run == 'true' && steps.plan.outputs.mode == 'canary-only' && github.event_name == 'push'
+        working-directory: repo
+        env:
+          INTENT_ID: ${{ steps.plan.outputs.intent_id }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          const state = JSON.parse(readFileSync('.autonomy/state.json', 'utf8'))
+          state.lastProcessedIntentId = process.env.INTENT_ID
+          state.lastUpdatedAt = new Date().toISOString()
+          writeFileSync('.autonomy/state.json', JSON.stringify(state, null, 2) + '\n')
+          const intent = JSON.parse(readFileSync('.autonomy/release-intent.json', 'utf8'))
+          intent.mode = 'idle'
+          writeFileSync('.autonomy/release-intent.json', JSON.stringify(intent, null, 2) + '\n')
+          EOF
+          git config user.name "dsh-connector-hub-autonomy[bot]"
+          git config user.email "66784394+Looori@users.noreply.github.com"
+          git add .autonomy/state.json .autonomy/release-intent.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Autonomy: record canary verification ${INTENT_ID}"
+            git push origin main
+          fi

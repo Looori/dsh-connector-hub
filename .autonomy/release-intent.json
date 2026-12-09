@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "init-0.3.4",
+  "mode": "idle",
+  "version": "0.3.4",
+  "tier": 0,
+  "notes": {
+    "zh": "初始化自治发布状态（当前线上稳定版 0.3.4）。",
+    "en": "Initial idle release intent (current stable version 0.3.4)."
+  }
+}

@@ -10,7 +10,37 @@ permissions:
   contents: read
 
 jobs:
+  constitution:
+    name: Constitution & Determinism Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmmirror.com
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile --registry=https://registry.npmmirror.com
+      - name: Run machine-enforced constitution check
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            node scripts/autonomy/constitution-check.mjs --base "origin/${{ github.base_ref }}"
+          else
+            node scripts/autonomy/constitution-check.mjs
+          fi
+      - name: Verify deterministic catalog & market snapshots
+        run: |
+          pnpm catalog:build
+          pnpm market:build
+          git diff --exit-code packages/connector-hub/catalog/index.json market/index.json
+      - run: pnpm typecheck
+      - run: pnpm build
+
   test:
+    name: DSH Matrix (${{ matrix.dsh }})
+    needs: constitution
     runs-on: macos-latest
     strategy:
       fail-fast: false

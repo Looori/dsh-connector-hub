@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "status": "active",
+  "runtimeBase": "hybrid-b",
+  "lastStableVersion": "0.3.4",
+  "lastProcessedIntentId": "init-0.3.4",
+  "consecutiveFailures": 0,
+  "lastUpdatedAt": "2026-12-09T07:10:00.000Z",
+  "activeHorizon": "H1-autonomy-foundation"
+}
