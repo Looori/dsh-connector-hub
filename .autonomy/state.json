@@ -3,8 +3,8 @@
   "status": "active",
   "runtimeBase": "hybrid-b",
   "lastStableVersion": "0.3.4",
-  "lastProcessedIntentId": "init-0.3.4",
+  "lastProcessedIntentId": "oidc-verify-2026-12-09",
   "consecutiveFailures": 0,
-  "lastUpdatedAt": "2026-12-09T07:10:00.000Z",
+  "lastUpdatedAt": "2026-12-09T07:25:00.000Z",
   "activeHorizon": "H1-autonomy-foundation"
 }

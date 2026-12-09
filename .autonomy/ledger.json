@@ -58,6 +58,16 @@
       "id": "LES-004",
       "area": "release",
       "summary": "npm OIDC Trusted Publishing with actions/setup-node must omit registry-url (or strip empty _authToken from .npmrc) and use npm >= 11.5.1 so ambient OIDC token exchange succeeds cleanly."
+    },
+    {
+      "id": "LES-005",
+      "area": "release",
+      "summary": "Fastly CDN caches registry.npmjs.org packuments for 60-120s right after publish; always poll with a cache-busting query parameter (?t=<ts>) and a >=3 minute window before running clean-room npm install verification."
+    },
+    {
+      "id": "LES-006",
+      "area": "github-app",
+      "summary": "GitHub App installation tokens do not return user-style permissions objects on GET /repos/{owner}/{repo}; verify cross-repo installation scope via GET /installation/repositories."
     }
   ]
 }

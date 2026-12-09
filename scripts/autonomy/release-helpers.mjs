@@ -36,14 +36,15 @@ export function bumpSemver(currentVersion, bump) {
 export async function fetchRegistryReleaseMeta(packageName, version, options = {}) {
   const registry = (options.registry ?? DEFAULT_REGISTRY).replace(/\/+$/, '')
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
-  const maxAttempts = options.maxAttempts ?? 12
-  const delayMs = options.delayMs ?? 5000
+  const maxAttempts = options.maxAttempts ?? 24
+  const delayMs = options.delayMs ?? 8000
   const encoded = packageName.replace('/', '%2f')
-  const url = `${registry}/${encoded}`
+  const baseUrl = `${registry}/${encoded}`
 
   let lastError = 'version not yet visible on registry'
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
+      const url = `${baseUrl}?t=${Date.now()}`
       const res = await fetchImpl(url, { headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' } })
       if (!res.ok) {
         lastError = `registry HTTP ${res.status}`
