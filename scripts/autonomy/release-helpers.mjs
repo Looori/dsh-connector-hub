@@ -4,6 +4,75 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
+const FETCH_TIMEOUT_MS = 15_000
+const STRICT_PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+
+function isLoopbackHost(hostname) {
+  return LOOPBACK_HOSTS.has(String(hostname ?? '').toLowerCase())
+}
+
+export function normalizeRegistryUrl(registry) {
+  const raw = String(registry ?? DEFAULT_REGISTRY).trim().replace(/\/+$/, '')
+  let parsed
+  try {
+    parsed = new URL(raw)
+  } catch {
+    throw new Error(`Invalid registry URL: ${raw}`)
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Registry URL must not include embedded credentials')
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error('Registry URL must not include query parameters or fragments')
+  }
+  if (parsed.protocol === 'https:') {
+    return raw
+  }
+  if (parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname)) {
+    return raw
+  }
+  throw new Error(`Unsupported registry protocol or non-loopback HTTP registry: ${raw}`)
+}
+
+export function assertSafeTarballUrl(tarballUrl, registryUrl) {
+  let parsed
+  try {
+    parsed = new URL(String(tarballUrl ?? ''))
+  } catch {
+    throw new Error(`Invalid tarball URL: ${tarballUrl}`)
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Tarball URL must not include embedded credentials')
+  }
+  const registryParsed = new URL(registryUrl)
+  if (parsed.protocol === 'https:') {
+    return parsed.href
+  }
+  if (
+    parsed.protocol === 'http:' &&
+    registryParsed.protocol === 'http:' &&
+    isLoopbackHost(parsed.hostname)
+  ) {
+    return parsed.href
+  }
+  throw new Error(`Unsupported or downgraded tarball URL: ${tarballUrl}`)
+}
+
+export function encodePackageName(packageName) {
+  const trimmed = String(packageName ?? '').trim()
+  if (!STRICT_PACKAGE_NAME_PATTERN.test(trimmed)) {
+    throw new Error(`Invalid package name: ${packageName}`)
+  }
+  return trimmed.replace(/\//g, '%2f')
+}
+
+function fetchWithTimeout(fetchImpl, url, init = {}) {
+  if (fetchImpl !== globalThis.fetch || init.signal) {
+    return fetchImpl(url, init)
+  }
+  return fetchImpl(url, { ...init, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
+}
 
 /**
  * Compute target release version from current version, bump mode, and run number.
@@ -34,30 +103,35 @@ export function bumpSemver(currentVersion, bump) {
  * returning its exact Unix publish timestamp, shasum, integrity, and tarball SHA-256.
  */
 export async function fetchRegistryReleaseMeta(packageName, version, options = {}) {
-  const registry = (options.registry ?? DEFAULT_REGISTRY).replace(/\/+$/, '')
+  const registry = normalizeRegistryUrl(options.registry)
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
-  const maxAttempts = options.maxAttempts ?? 24
-  const delayMs = options.delayMs ?? 8000
-  const encoded = packageName.replace('/', '%2f')
+  const maxAttempts = options.maxAttempts ?? 36
+  const delayMs = options.delayMs ?? 10_000
+  const encoded = encodePackageName(packageName)
   const baseUrl = `${registry}/${encoded}`
 
   let lastError = 'version not yet visible on registry'
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const url = `${baseUrl}?t=${Date.now()}`
-      const res = await fetchImpl(url, { headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' } })
+      const res = await fetchWithTimeout(fetchImpl, url, {
+        headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+      })
       if (!res.ok) {
         lastError = `registry HTTP ${res.status}`
       } else {
         const doc = await res.json()
-        const versionDoc = doc?.versions?.[version]
-        const timeIso = doc?.time?.[version]
+        const versions = doc?.versions && typeof doc.versions === 'object' ? doc.versions : null
+        const times = doc?.time && typeof doc.time === 'object' ? doc.time : null
+        const versionDoc = versions && Object.hasOwn(versions, version) ? versions[version] : null
+        const timeIso = times && Object.hasOwn(times, version) ? times[version] : null
         if (versionDoc?.dist?.tarball && typeof timeIso === 'string') {
           const publishTimestamp = Math.floor(Date.parse(timeIso) / 1000)
           if (!Number.isFinite(publishTimestamp) || publishTimestamp <= 0) {
             throw new Error(`Invalid registry publish timestamp: ${timeIso}`)
           }
-          const tarballRes = await fetchImpl(versionDoc.dist.tarball)
+          const tarballUrl = assertSafeTarballUrl(versionDoc.dist.tarball, registry)
+          const tarballRes = await fetchWithTimeout(fetchImpl, tarballUrl)
           if (!tarballRes.ok) {
             lastError = `tarball HTTP ${tarballRes.status}`
           } else {
@@ -72,7 +146,7 @@ export async function fetchRegistryReleaseMeta(packageName, version, options = {
               version,
               publishTimeIso: timeIso,
               publishTimestamp,
-              tarballUrl: versionDoc.dist.tarball,
+              tarballUrl,
               shasum: versionDoc.dist.shasum ?? sha1,
               integrity: versionDoc.dist.integrity ?? null,
               sha256,
@@ -88,6 +162,51 @@ export async function fetchRegistryReleaseMeta(packageName, version, options = {
   }
 
   throw new Error(`Timed out waiting for ${packageName}@${version} on ${registry}: ${lastError}`)
+}
+
+/**
+ * Poll the un-busted npm install packument endpoint (Accept: application/vnd.npm.install-v1+json)
+ * until the CDN edge serving `npm install` exposes the newly published version.
+ *
+ * Unlike `fetchRegistryReleaseMeta` (which uses `?t=` to query origin immediately),
+ * `npm install` requests the cacheable abbreviated corgi packument without a query string,
+ * which Cloudflare/Fastly can serve stale for seconds to minutes after publish.
+ */
+export async function waitForInstallPackument(packageName, version, options = {}) {
+  const registry = normalizeRegistryUrl(options.registry)
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  const maxAttempts = options.maxAttempts ?? 36
+  const delayMs = options.delayMs ?? 10_000
+  const encoded = encodePackageName(packageName)
+  const url = `${registry}/${encoded}`
+
+  let lastError = 'version not yet visible in abbreviated install packument'
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetchWithTimeout(fetchImpl, url, {
+        headers: {
+          Accept: 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8',
+        },
+      })
+      if (!res.ok) {
+        lastError = `registry HTTP ${res.status}`
+      } else {
+        const doc = await res.json()
+        const versions = doc?.versions && typeof doc.versions === 'object' ? doc.versions : null
+        const versionDoc = versions && Object.hasOwn(versions, version) ? versions[version] : null
+        if (versionDoc?.dist?.tarball && typeof versionDoc.dist.tarball === 'string') {
+          assertSafeTarballUrl(versionDoc.dist.tarball, registry)
+          return { ok: true, packageName, version, attempts: attempt }
+        }
+        lastError = `version ${version} not yet present in CDN install packument`
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error)
+    }
+    if (attempt < maxAttempts) await sleep(delayMs)
+  }
+
+  throw new Error(`Timed out waiting for install packument ${packageName}@${version} on ${registry}: ${lastError}`)
 }
 
 /**
@@ -120,7 +239,7 @@ export async function verifyLiveUrlSha256(url, expectedBytes, options = {}) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const bustUrl = `${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`
-      const res = await fetchImpl(bustUrl, { headers: { 'Cache-Control': 'no-cache' } })
+      const res = await fetchWithTimeout(fetchImpl, bustUrl, { headers: { 'Cache-Control': 'no-cache' } })
       if (res.ok) {
         const body = Buffer.from(await res.arrayBuffer())
         const actualHash = createHash('sha256').update(body).digest('hex')
@@ -164,7 +283,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   if (cmd === 'canary-version') {
     console.log(computeCanaryVersion(flag('--base'), flag('--run')))
   } else if (cmd === 'registry-meta') {
-    const meta = await fetchRegistryReleaseMeta(flag('--package') ?? 'dsh-connector-hub', flag('--version'))
+    const meta = await fetchRegistryReleaseMeta(flag('--package') ?? 'dsh-connector-hub', flag('--version'), {
+      registry: flag('--registry'),
+      maxAttempts: flag('--attempts') ? Number(flag('--attempts')) : undefined,
+      delayMs: flag('--delay') ? Number(flag('--delay')) : undefined,
+    })
     console.log(JSON.stringify(meta, null, 2))
   } else if (cmd === 'record-release') {
     await recordMarketRelease(flag('--releases') ?? 'market/releases.json', {

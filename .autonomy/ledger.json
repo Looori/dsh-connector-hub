@@ -85,6 +85,11 @@
       "id": "LES-008",
       "area": "gateway-security",
       "summary": "When enforcing JSON-RPC policies in the local gateway, never forward raw request bytes or rely on plain toLowerCase() / bracket lookups: re-serialize canonical JSON to defeat duplicate-key differentials, reject non-ASCII envelope keys and Unicode SimpleFold variants (e.g. U+017F) targeting Go encoding/json decoders, normalize SSE BOM and bare CR frames, reload connectors.json on disk changes for cross-process enforcement, and always guard connector map lookups with Object.hasOwn() to block prototype keys like constructor."
+    },
+    {
+      "id": "LES-009",
+      "area": "release",
+      "summary": "npm OIDC provenance publishes materialize asynchronously (~120-160s) and registry-meta's cache-busted ?t= full packument query bypasses Cloudflare CDN, whereas clean-room npm install reads the un-busted abbreviated corgi endpoint (Accept: application/vnd.npm.install-v1+json, max-age=300). Always give registry-meta >=6 min headroom, wait for the un-busted corgi install packument before npm install, and retry transient ETARGET/CDN propagation errors after wiping the isolated cache."
     }
   ]
 }

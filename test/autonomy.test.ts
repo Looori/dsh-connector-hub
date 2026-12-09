@@ -9,12 +9,22 @@ import { classifyRiskTier, runConstitutionCheck } from '../scripts/autonomy/cons
 import { probeCatalog, sanitizeUrl } from '../scripts/autonomy/probe-catalog.mjs'
 import { probeUpstream, satisfiesUpperMinor } from '../scripts/autonomy/probe-upstream.mjs'
 import {
+  assertSafeTarballUrl,
   bumpSemver,
   computeCanaryVersion,
+  encodePackageName,
   fetchRegistryReleaseMeta,
+  normalizeRegistryUrl,
   recordMarketRelease,
   verifyLiveUrlSha256,
+  waitForInstallPackument,
 } from '../scripts/autonomy/release-helpers.mjs'
+import {
+  assertSafePackageName,
+  buildCleanNpmEnv,
+  isTransientNpmInstallError,
+  runNpmInstallWithRetry,
+} from '../scripts/autonomy/verify-npm-install.mjs'
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url))
 const tempPaths: string[] = []
@@ -245,5 +255,150 @@ describe('autonomy release helpers', () => {
     })
     expect(live.ok).toBe(true)
     expect(live.attempts).toBe(2)
+  })
+
+  it('waits for un-busted CDN install packument and retries transient ETARGET npm installs', async () => {
+    const seenUrls: string[] = []
+    const seenAccepts: string[] = []
+    let packumentCalls = 0
+
+    const ready = await waitForInstallPackument('dsh-connector-hub', '0.4.0-canary.9', {
+      maxAttempts: 4,
+      delayMs: 1,
+      fetchImpl: async (url: string, init?: RequestInit) => {
+        packumentCalls++
+        seenUrls.push(url)
+        const headers = new Headers(init?.headers)
+        seenAccepts.push(headers.get('accept') ?? '')
+        if (packumentCalls < 3) {
+          // Simulate stale CDN corgi packument without the newly published canary
+          return new Response(JSON.stringify({
+            versions: { '0.3.4': { dist: { tarball: 'https://registry.npmjs.org/dsh-connector-hub/-/dsh-connector-hub-0.3.4.tgz' } } },
+          }), { status: 200 })
+        }
+        return new Response(JSON.stringify({
+          versions: {
+            '0.4.0-canary.9': { dist: { tarball: 'https://registry.npmjs.org/dsh-connector-hub/-/dsh-connector-hub-0.4.0-canary.9.tgz' } },
+          },
+        }), { status: 200 })
+      },
+    })
+
+    expect(ready).toEqual({ ok: true, packageName: 'dsh-connector-hub', version: '0.4.0-canary.9', attempts: 3 })
+    expect(seenUrls.every(url => url === 'https://registry.npmjs.org/dsh-connector-hub')).toBe(true)
+    expect(seenAccepts.every(accept => accept.includes('application/vnd.npm.install-v1+json'))).toBe(true)
+
+    // Rejects prototype keys and non-http(s) registries
+    await expect(waitForInstallPackument('dsh-connector-hub', 'constructor', {
+      maxAttempts: 1,
+      delayMs: 1,
+      fetchImpl: async () => new Response(JSON.stringify({ versions: {} }), { status: 200 }),
+    })).rejects.toThrow(/Timed out/)
+    await expect(waitForInstallPackument('dsh-connector-hub', '0.4.0', {
+      registry: 'file:///tmp/evil',
+      maxAttempts: 1,
+      delayMs: 1,
+    })).rejects.toThrow(/Unsupported registry protocol/)
+
+    expect(isTransientNpmInstallError('npm error code ETARGET\nnpm error notarget No matching version found')).toBe(true)
+    expect(isTransientNpmInstallError('npm error code EINTEGRITY')).toBe(false)
+    // EINTEGRITY must explicitly veto retry even if another transient token appears in output
+    expect(isTransientNpmInstallError('npm error code EINTEGRITY\nfetch failed on optional dep')).toBe(false)
+
+    // Strict package name validation blocks path traversal and CLI flag smuggling
+    for (const bad of ['..', '.', '@foo/..', '--global', '-f', 'foo/../../bar', 'UPPER']) {
+      expect(() => assertSafePackageName(bad)).toThrow(/Invalid package name/)
+      expect(() => encodePackageName(bad)).toThrow(/Invalid package name/)
+    }
+    expect(assertSafePackageName('dsh-connector-hub')).toBe('dsh-connector-hub')
+    expect(assertSafePackageName('@deepseek-ai/dsh-home-paths')).toBe('@deepseek-ai/dsh-home-paths')
+
+    // Registry and tarball URL hardening blocks non-loopback HTTP, credentials, query/hash, and protocol downgrade
+    expect(normalizeRegistryUrl('https://registry.npmjs.org/')).toBe('https://registry.npmjs.org')
+    expect(normalizeRegistryUrl('http://127.0.0.1:4873/')).toBe('http://127.0.0.1:4873')
+    expect(() => normalizeRegistryUrl('http://registry.npmjs.org')).toThrow(/non-loopback HTTP/)
+    expect(() => normalizeRegistryUrl('https://user:pass@registry.npmjs.org')).toThrow(/credentials/)
+    expect(() => normalizeRegistryUrl('https://registry.npmjs.org?x=1')).toThrow(/query/)
+    expect(() => assertSafeTarballUrl('http://169.254.169.254/latest', 'https://registry.npmjs.org')).toThrow(/downgraded/)
+    expect(() => assertSafeTarballUrl('http://127.0.0.1:4873/a.tgz', 'https://registry.npmjs.org')).toThrow(/downgraded/)
+    expect(assertSafeTarballUrl('http://127.0.0.1:4873/a.tgz', 'http://127.0.0.1:4873')).toBe('http://127.0.0.1:4873/a.tgz')
+
+    // Clean npm env strips CI secrets and all case-variant npm_config_* vars
+    const sanitized = buildCleanNpmEnv(
+      {
+        PATH: '/usr/bin',
+        GH_TOKEN: 'secret-gh',
+        GITHUB_TOKEN: 'secret-github',
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'secret-oidc',
+        ACTIONS_ID_TOKEN_REQUEST_URL: 'https://oidc.example',
+        NPM_TOKEN: 'secret-npm',
+        NODE_AUTH_TOKEN: 'secret-node',
+        AUTONOMY_APP_PRIVATE_KEY: 'secret-pem',
+        npm_config_registry: 'https://evil.example',
+        NPM_CONFIG_OFFLINE: 'true',
+        Npm_Config__authToken: 'secret-auth',
+      },
+      { cacheDir: '/tmp/c', userConfig: '/tmp/u', globalConfig: '/tmp/g' },
+    )
+    expect(sanitized.PATH).toBe('/usr/bin')
+    expect(sanitized.npm_config_cache).toBe('/tmp/c')
+    expect(sanitized.GH_TOKEN).toBeUndefined()
+    expect(sanitized.GITHUB_TOKEN).toBeUndefined()
+    expect(sanitized.ACTIONS_ID_TOKEN_REQUEST_TOKEN).toBeUndefined()
+    expect(sanitized.ACTIONS_ID_TOKEN_REQUEST_URL).toBeUndefined()
+    expect(sanitized.NPM_TOKEN).toBeUndefined()
+    expect(sanitized.NODE_AUTH_TOKEN).toBeUndefined()
+    expect(sanitized.AUTONOMY_APP_PRIVATE_KEY).toBeUndefined()
+    expect(sanitized.npm_config_registry).toBeUndefined()
+    expect(sanitized.NPM_CONFIG_OFFLINE).toBeUndefined()
+    expect(sanitized.Npm_Config__authToken).toBeUndefined()
+
+    // Retries transient ETARGET and wipes stale cache/project dirs between attempts
+    const root = await makeTempDir('autonomy-retry-')
+    const cacheDir = resolve(root, 'cache')
+    const projectDir = resolve(root, 'project')
+    await mkdir(cacheDir, { recursive: true })
+    await mkdir(projectDir, { recursive: true })
+    await writeFile(resolve(cacheDir, 'stale.txt'), 'old', 'utf8')
+    await writeFile(resolve(projectDir, 'partial.txt'), 'old', 'utf8')
+
+    let installCalls = 0
+    let staleExistedOnSecondAttempt = true
+    const installed = await runNpmInstallWithRetry(['install', 'dsh-connector-hub@0.4.0'], {
+      env: {},
+      cacheDir,
+      projectDir,
+      resetProjectDir: true,
+      maxAttempts: 3,
+      delayMs: 1,
+      sleepFn: async () => {},
+      execNpm: async () => {
+        installCalls++
+        if (installCalls === 1) {
+          return { status: 1, stdout: '', stderr: 'npm error code ETARGET\nNo matching version found', error: null }
+        }
+        staleExistedOnSecondAttempt = await readFile(resolve(cacheDir, 'stale.txt'), 'utf8').then(() => true, () => false)
+        return { status: 0, stdout: 'added 1 package', stderr: '', error: null }
+      },
+    })
+    expect(installed).toEqual({ ok: true, attempts: 2 })
+    expect(staleExistedOnSecondAttempt).toBe(false)
+
+    // Fails immediately without retrying on non-transient errors (e.g. EINTEGRITY)
+    let permanentCalls = 0
+    await expect(runNpmInstallWithRetry(['install', 'dsh-connector-hub@0.4.0'], {
+      env: {},
+      cacheDir,
+      projectDir,
+      resetProjectDir: true,
+      maxAttempts: 4,
+      delayMs: 1,
+      sleepFn: async () => {},
+      execNpm: async () => {
+        permanentCalls++
+        return { status: 1, stdout: '', stderr: 'npm error code EINTEGRITY sha512 mismatch', error: null }
+      },
+    })).rejects.toThrow(/EINTEGRITY/)
+    expect(permanentCalls).toBe(1)
   })
 })
