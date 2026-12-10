@@ -42,10 +42,11 @@ export async function runConstitutionCheck(options = {}) {
     return buildReport({ violations, warnings, changedFiles: [], riskTier: 2, catalogRevision: null })
   }
 
-  // 1. Validate package metadata invariants
+  // 1. Validate package metadata & product identity invariants
   const pkgPath = resolve(repoRoot, 'packages/connector-hub/package.json')
   const pkg = await readJson(pkgPath, 'packages/connector-hub/package.json', violations)
   if (pkg) checkPackageInvariants(pkg, constitution.packageInvariants, violations)
+  await checkProductIdentityInvariants(repoRoot, constitution.productIdentityInvariants, violations)
 
   // 2. Validate catalog schema, frozen IDs, and snapshot parity
   let catalogRevision = null
@@ -124,6 +125,9 @@ export async function runConstitutionCheck(options = {}) {
   if (changedFiles.some(file => file.startsWith('catalog/connectors/'))) {
     warnings.push('Catalog connector YAML modified: ensure remote/auth drift preserves explicit user update confirmation.')
   }
+  if (changedFiles.includes('.autonomy/intent.md')) {
+    warnings.push('Roadmap .autonomy/intent.md modified: verify independent Product Critic verdict and strategic ADR in .autonomy/ledger.json.')
+  }
 
   return buildReport({ violations, warnings, changedFiles, riskTier, catalogRevision })
 }
@@ -184,6 +188,46 @@ function validateState(state, violations) {
   }
   if (!Number.isInteger(state.consecutiveFailures) || state.consecutiveFailures < 0) {
     violations.push('.autonomy/state.json: consecutiveFailures must be a non-negative integer')
+  }
+  if (state.lastDiscoveryAt !== undefined && state.lastDiscoveryAt !== null) {
+    if (typeof state.lastDiscoveryAt !== 'string' || !Number.isFinite(Date.parse(state.lastDiscoveryAt))) {
+      violations.push('.autonomy/state.json: lastDiscoveryAt must be null or a valid ISO timestamp')
+    }
+  }
+}
+
+async function checkProductIdentityInvariants(repoRoot, inv, violations) {
+  if (!inv || typeof inv !== 'object') {
+    violations.push('constitution: missing productIdentityInvariants')
+    return
+  }
+  const requiredFlags = [
+    'mustRemainExternalDshPlugin',
+    'mustRemainZeroBackend',
+    'credentialsMustStayLocal',
+    'forbidPaidOrCloudHostedCredentials',
+    'requireIndependentProductCriticForStrategyShifts',
+  ]
+  for (const flag of requiredFlags) {
+    if (inv[flag] !== true) {
+      violations.push(`constitution: productIdentityInvariants.${flag} must remain true`)
+    }
+  }
+  const intentPath = resolve(repoRoot, '.autonomy/intent.md')
+  let intentText = ''
+  try {
+    intentText = await readFile(intentPath, 'utf8')
+  } catch {
+    violations.push('.autonomy/intent.md: file is missing or unreadable')
+    return
+  }
+  for (const heading of inv.requiredIntentHeadings ?? []) {
+    if (!intentText.includes(heading)) {
+      violations.push(`.autonomy/intent.md: required heading "${heading}" is missing`)
+    }
+  }
+  if (!/^- \[[ xX]\] /m.test(intentText)) {
+    violations.push('.autonomy/intent.md: must contain at least one structured roadmap checklist item (- [ ] / - [x])')
   }
 }
 

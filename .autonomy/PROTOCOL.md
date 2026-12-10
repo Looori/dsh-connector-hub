@@ -22,10 +22,12 @@ This guarantees zero-pain migration between **Hybrid Mode (Scheme B: local Mac B
 |  PLUGGABLE BRAIN (Scheme B: Mac Automation | Scheme A: Cloud API) |
 |  1. Read .autonomy/{constitution,intent,state,ledger,watchlist}   |
 |  2. Read live signals (cloud + local-cn probes) & GitHub Issues   |
-|  3. Pick highest-impact work item via playbooks/triage-and-plan   |
-|  4. Build in isolated worktree via playbooks/build-and-verify     |
-|  5. Run independent Red-Team audit via playbooks/red-team-audit   |
-|  6. Open PR (or commit release-intent.json on main for release)   |
+|  3. Refresh strategy when due via playbooks/product-discovery     |
+|     (upstream/web sensing -> independent Product Critic review)   |
+|  4. Pick highest-impact work item via playbooks/triage-and-plan   |
+|  5. Build in isolated worktree via playbooks/build-and-verify     |
+|  6. Run independent Red-Team audit via playbooks/red-team-audit   |
+|  7. Open PR (or commit release-intent.json on main for release)   |
 +-------------------------------------------------------------------+
 ```
 

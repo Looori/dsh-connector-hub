@@ -10,6 +10,8 @@ on:
     paths:
       - '.github/workflows/autonomy-sentinel.yml'
       - '.autonomy/watchlist.json'
+      - '.autonomy/intent.md'
+      - '.autonomy/ledger.json'
       - 'scripts/autonomy/cockpit-build.mjs'
 
 permissions:

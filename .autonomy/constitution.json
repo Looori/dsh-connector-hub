@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-09",
+  "updatedAt": "2026-12-10",
   "frozenCatalogChannels": {
     "v1": {
       "path": "dsh-connector-hub/catalog/v1/index.json",
@@ -106,6 +106,23 @@
       ],
       "requiresNpmRelease": true,
       "requiresRedTeamSignoff": true
+    }
+  },
+  "productIdentityInvariants": {
+    "mustRemainExternalDshPlugin": true,
+    "mustRemainZeroBackend": true,
+    "credentialsMustStayLocal": true,
+    "forbidPaidOrCloudHostedCredentials": true,
+    "requireIndependentProductCriticForStrategyShifts": true,
+    "requiredIntentHeadings": [
+      "## Mission",
+      "## Guiding Principles",
+      "## Strategic Roadmap Horizons"
+    ],
+    "discoveryPolicy": {
+      "minOpenRoadmapItems": 2,
+      "refreshIntervalDays": 14,
+      "maxNewDirectionsPerCycle": 2
     }
   },
   "releasePolicy": {

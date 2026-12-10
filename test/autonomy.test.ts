@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { buildCockpit, publishCockpit } from '../scripts/autonomy/cockpit-build.mjs'
+import { buildCockpit, parseRoadmapFromIntent, publishCockpit } from '../scripts/autonomy/cockpit-build.mjs'
 import { classifyRiskTier, runConstitutionCheck } from '../scripts/autonomy/constitution-check.mjs'
 import { probeCatalog, sanitizeUrl } from '../scripts/autonomy/probe-catalog.mjs'
 import { probeUpstream, satisfiesUpperMinor } from '../scripts/autonomy/probe-upstream.mjs'
@@ -72,6 +72,32 @@ describe('autonomy constitution checker', () => {
     expect(report.violations.some(v => v.includes('frozen catalog channel v2'))).toBe(true)
     expect(report.violations.some(v => v.includes('.dsh/token.json'))).toBe(true)
     expect(report.violations.some(v => v.includes('docs/progress.md'))).toBe(true)
+  })
+
+  it('enforces productIdentityInvariants and warns when intent.md changes', async () => {
+    const baseReport = await runConstitutionCheck({
+      repoRoot,
+      changedFiles: ['.autonomy/intent.md'],
+    })
+    expect(baseReport.ok).toBe(true)
+    expect(baseReport.warnings.some(w => w.includes('Product Critic'))).toBe(true)
+
+    // Tampered copy missing required intent headings and weakened invariant must fail
+    const fakeRepo = await makeTempDir('autonomy-identity-')
+    await mkdir(resolve(fakeRepo, '.autonomy'), { recursive: true })
+    const constitution = JSON.parse(await readFile(resolve(repoRoot, '.autonomy/constitution.json'), 'utf8'))
+    constitution.productIdentityInvariants.mustRemainZeroBackend = false
+    await writeFile(resolve(fakeRepo, '.autonomy/constitution.json'), JSON.stringify(constitution), 'utf8')
+    await writeFile(resolve(fakeRepo, '.autonomy/state.json'), await readFile(resolve(repoRoot, '.autonomy/state.json'), 'utf8'), 'utf8')
+    await writeFile(resolve(fakeRepo, '.autonomy/ledger.json'), await readFile(resolve(repoRoot, '.autonomy/ledger.json'), 'utf8'), 'utf8')
+    await writeFile(resolve(fakeRepo, '.autonomy/release-intent.json'), await readFile(resolve(repoRoot, '.autonomy/release-intent.json'), 'utf8'), 'utf8')
+    await writeFile(resolve(fakeRepo, '.autonomy/intent.md'), '# Wiped intent\n', 'utf8')
+
+    const failed = await runConstitutionCheck({ repoRoot: fakeRepo, changedFiles: [] })
+    expect(failed.ok).toBe(false)
+    expect(failed.violations.some(v => v.includes('mustRemainZeroBackend'))).toBe(true)
+    expect(failed.violations.some(v => v.includes('## Mission'))).toBe(true)
+    expect(failed.violations.some(v => v.includes('structured roadmap checklist'))).toBe(true)
   })
 })
 
@@ -186,8 +212,16 @@ describe('autonomy cockpit generator', () => {
 
     const built = await buildCockpit({ repoRoot })
     expect(built.status.catalog.count).toBeGreaterThanOrEqual(20)
+    expect(built.status.roadmap.completedCount).toBeGreaterThanOrEqual(2)
+    expect(built.status.roadmap.openCount).toBeGreaterThanOrEqual(5)
     expect(built.html).toContain('dsh-connector-hub')
-    expect(built.html).toContain('ADR-005')
+    expect(built.html).toContain('ADR-007')
+    expect(built.html).toContain('roadmapList')
+    expect(parseRoadmapFromIntent('### H1\n- [x] Done\n- [ ] Next\n')).toEqual({
+      completedCount: 1,
+      openCount: 1,
+      horizons: [{ title: 'H1', items: [{ done: true, text: 'Done' }, { done: false, text: 'Next' }] }],
+    })
 
     const published = await publishCockpit({ repoRoot, siteRoot: fakeSite })
     expect(await readFile(published.htmlPath, 'utf8')).toContain('<!doctype html>')

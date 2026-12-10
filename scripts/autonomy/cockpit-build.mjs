@@ -17,6 +17,8 @@ export async function buildCockpit(options = {}) {
   const state = JSON.parse(await readFile(resolve(repoRoot, '.autonomy/state.json'), 'utf8'))
   const ledger = JSON.parse(await readFile(resolve(repoRoot, '.autonomy/ledger.json'), 'utf8'))
   const pkg = JSON.parse(await readFile(resolve(repoRoot, 'packages/connector-hub/package.json'), 'utf8'))
+  const intentMarkdown = await readFile(resolve(repoRoot, '.autonomy/intent.md'), 'utf8').catch(() => '')
+  const roadmap = parseRoadmapFromIntent(intentMarkdown)
 
   const healthSignal = options.healthSignal
     ?? (options.healthPath ? await readOptionalJson(resolve(options.healthPath)) : null)
@@ -70,10 +72,12 @@ export async function buildCockpit(options = {}) {
       runtimeBase: state.runtimeBase,
       activeHorizon: state.activeHorizon,
       lastStableVersion: state.lastStableVersion,
+      lastDiscoveryAt: state.lastDiscoveryAt ?? null,
       consecutiveFailures: state.consecutiveFailures,
       decisionCount: ledger.decisions.length,
       lessonCount: ledger.lessons.length,
     },
+    roadmap,
     upstream: upstreamSignal
       ? {
           probedAt: upstreamSignal.probedAt,
@@ -273,6 +277,9 @@ function renderCockpitHtml(status, catalog) {
     </div>
     <section class="grid" id="connectorGrid"></section>
 
+    <div class="section-head"><h2 id="roadmapTitle"></h2></div>
+    <section class="list" id="roadmapList"></section>
+
     <div class="section-head"><h2 id="ledgerTitle"></h2></div>
     <section class="list" id="ledgerList"></section>
 
@@ -290,6 +297,7 @@ function renderCockpitHtml(status, catalog) {
         subtitle: 'DeepSeek Harness 连接器市场 · 公开自治驾驶舱（社区插件，非官方产品）',
         connectors: '精选连接器目录',
         search: '搜索名称或服务提供方…',
+        roadmap: '自治演进路线图',
         ledger: '自治架构决策（ADR）',
         version: '当前版本',
         catalog: '目录 v3 条目',
@@ -302,6 +310,7 @@ function renderCockpitHtml(status, catalog) {
         subtitle: 'Community Connector Hub for DeepSeek Harness · Live Autonomy Cockpit',
         connectors: 'Curated Connector Directory',
         search: 'Filter by name or publisher…',
+        roadmap: 'Autonomous Roadmap',
         ledger: 'Autonomous Architecture Decisions (ADR)',
         version: 'Latest Release',
         catalog: 'Catalog v3 Entries',
@@ -324,6 +333,8 @@ function renderCockpitHtml(status, catalog) {
       document.getElementById('subtitle').textContent = t.subtitle;
       document.getElementById('connectorsTitle').textContent = t.connectors + ' (' + s.catalog.count + ')';
       document.getElementById('searchInput').placeholder = t.search;
+      const rm = s.roadmap || { completedCount: 0, openCount: 0, horizons: [] };
+      document.getElementById('roadmapTitle').textContent = t.roadmap + ' (' + rm.completedCount + '/' + (rm.completedCount + rm.openCount) + ')';
       document.getElementById('ledgerTitle').textContent = t.ledger;
       document.getElementById('footerNote').textContent = t.footer + s.generatedAt;
 
@@ -350,6 +361,16 @@ function renderCockpitHtml(status, catalog) {
       ).join('');
 
       renderConnectors();
+
+      document.getElementById('roadmapList').innerHTML = (rm.horizons || []).map(h =>
+        '<div class="card"><div class="adr-title">' + esc(h.title) + '</div>' +
+        '<div class="conn-desc" style="margin-top:8px">' +
+        h.items.map(item =>
+          '<div style="margin:4px 0"><span class="dot ' + (item.done ? 'healthy' : '') + '" style="margin-right:8px"></span>' +
+          (item.done ? '<s>' + esc(item.text) + '</s>' : esc(item.text)) + '</div>'
+        ).join('') +
+        '</div></div>'
+      ).join('');
 
       document.getElementById('ledgerList').innerHTML = s.decisions.slice().reverse().map(d =>
         '<div class="card"><div class="adr-meta">' + esc(d.id) + ' · ' + esc(d.date) + ' · ' + esc(d.status) + '</div>' +
@@ -391,6 +412,31 @@ function renderCockpitHtml(status, catalog) {
 </body>
 </html>
 `
+}
+
+export function parseRoadmapFromIntent(markdown) {
+  const horizons = []
+  let current = null
+  for (const rawLine of String(markdown ?? '').split('\n')) {
+    const line = rawLine.trim()
+    const headingMatch = line.match(/^###\s+(.+)$/)
+    if (headingMatch) {
+      current = { title: headingMatch[1].trim(), items: [] }
+      horizons.push(current)
+      continue
+    }
+    const itemMatch = line.match(/^-\s+\[([ xX])\]\s+(.+)$/)
+    if (itemMatch && current) {
+      current.items.push({
+        done: itemMatch[1].toLowerCase() === 'x',
+        text: itemMatch[2].trim(),
+      })
+    }
+  }
+  const nonEmpty = horizons.filter(h => h.items.length > 0)
+  const completedCount = nonEmpty.reduce((sum, h) => sum + h.items.filter(i => i.done).length, 0)
+  const openCount = nonEmpty.reduce((sum, h) => sum + h.items.filter(i => !i.done).length, 0)
+  return { completedCount, openCount, horizons: nonEmpty }
 }
 
 async function readOptionalJson(path) {

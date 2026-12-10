@@ -13,7 +13,10 @@ Run periodically (or upon arrival of `autonomy:incident`, `autonomy:upstream-ale
 2. **P1 — Upstream DSH Breakage / Security Regression**: Fix failing `next` / `latest` DSH compatibility or security vulnerabilities.
 3. **P2 — Catalog Drift & Broken Connectors**: Repair drifted endpoints, OAuth metadata, icons, or broken help URLs.
 4. **P3 — Community PRs & High-Signal User Issues**: Review, verify, and merge validated community contributions or bug reports.
-5. **P4 — Strategic Horizon Features**: Select highest `(Impact × Confidence) / Risk` item from `.autonomy/intent.md`.
+5. **P4 — Autonomous Strategy Refresh & Strategic Horizon Features**:
+   - First check `playbooks/product-discovery.md` trigger conditions (open `- [ ]` roadmap items in `.autonomy/intent.md` < `minOpenRoadmapItems`, OR ≥ `refreshIntervalDays` elapsed since `state.json.lastDiscoveryAt`, OR major upstream DSH/MCP inflection point).
+   - If triggered, run `playbooks/product-discovery.md` (external/upstream sensing → 3 candidate directions → independent `Product Critic` subagent review → evolve `.autonomy/intent.md` + strategic ADR in `.autonomy/ledger.json` + update `state.json.lastDiscoveryAt`).
+   - Then select the single highest `(Impact × Confidence) / Risk` unchecked `- [ ]` item from `.autonomy/intent.md` (provided ≥ 48 hours have elapsed since the previous stable feature release).
 
 ## Output
 - Pick **one** well-scoped work item per cycle (never mix unrelated changes).

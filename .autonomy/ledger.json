@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-09",
+  "updatedAt": "2026-12-10",
   "decisions": [
     {
       "id": "ADR-001",
@@ -43,6 +43,13 @@
       "title": "Gateway-level read-only tool guardrails and per-connector tool permissions",
       "status": "accepted",
       "summary": "Enforce optional per-connector toolPolicy ({ readOnly, disabledTools }) inside the local loopback credential gateway in two fail-closed layers: filter tools/list responses (JSON and SSE) so blocked tools never reach DSH or model context, and hard-block disallowed tools/call requests (single and batch) before credential injection or upstream forwarding. Persist toolPolicy cleanly in connectors.json schemaVersion 1 (default allow-all for full backward compatibility), preserve it across key rotations, OAuth reauthorizations, and catalog updates, reconcile across processes, and expose a bilingual Tool Permissions modal in the Yours view."
+    },
+    {
+      "id": "ADR-007",
+      "date": "2026-12-10",
+      "title": "Autonomous product discovery with independent Product Critic and constitutional identity invariants",
+      "status": "accepted",
+      "summary": "Grant the autonomous Brain authority to discover and add new product directions to .autonomy/intent.md via playbooks/product-discovery.md (triggered when open roadmap items fall below 2, every 14 days, or on major upstream DSH/MCP shifts). Guard against scope drift and vanity features by requiring multi-source sensing (upstream DSH source + external MCP trends + repo signals), an independent read-only Product Critic subagent verdict, machine-checked productIdentityInvariants in constitution.json, and live roadmap rendering in the public Autonomy Cockpit."
     }
   ],
   "lessons": [
