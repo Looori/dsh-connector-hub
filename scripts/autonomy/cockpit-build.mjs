@@ -22,9 +22,38 @@ export async function buildCockpit(options = {}) {
     ?? (options.healthPath ? await readOptionalJson(resolve(options.healthPath)) : null)
   const upstreamSignal = options.upstreamSignal
     ?? (options.upstreamPath ? await readOptionalJson(resolve(options.upstreamPath)) : null)
+  const previousStatus = options.previousStatus
+    ?? (options.previousStatusPath ? await readOptionalJson(resolve(options.previousStatusPath)) : null)
 
   const healthById = new Map((healthSignal?.connectors ?? []).map(item => [item.id, item]))
+  const previousHealthById = new Map(
+    (previousStatus?.catalog?.connectors ?? [])
+      .filter(item => item && typeof item.id === 'string' && isPlainObject(item.health))
+      .map(item => [item.id, item.health]),
+  )
   const generatedAt = options.generatedAt ?? new Date().toISOString()
+
+  const connectors = catalog.connectors.map(connector => {
+    const fresh = healthById.get(connector.id)
+    const fallback = !healthSignal ? previousHealthById.get(connector.id) : null
+    const source = fresh ?? fallback
+    return {
+      id: connector.id,
+      name: connector.name,
+      description: connector.description,
+      publisher: connector.publisher,
+      official: Boolean(connector.official),
+      authType: connector.auth?.type ?? 'none',
+      homepage: connector.homepage ?? null,
+      health: source ? sanitizeHealth(source) : null,
+    }
+  })
+
+  const preservedCatalog = !healthSignal && isPlainObject(previousStatus?.catalog) ? previousStatus.catalog : null
+  const catalogSummary = healthSignal?.summary
+    ?? (preservedCatalog && (preservedCatalog.summary || connectors.some(c => c.health))
+      ? buildPreservedSummary(connectors, preservedCatalog.summary)
+      : null)
 
   const status = {
     schemaVersion: 1,
@@ -45,36 +74,22 @@ export async function buildCockpit(options = {}) {
       decisionCount: ledger.decisions.length,
       lessonCount: ledger.lessons.length,
     },
-    upstream: upstreamSignal ? {
-      probedAt: upstreamSignal.probedAt,
-      dshLatest: upstreamSignal.upstream?.dsh?.distTags?.latest ?? null,
-      dshNext: upstreamSignal.upstream?.dsh?.distTags?.next ?? null,
-      mcpClientLatest: upstreamSignal.upstream?.mcpClient?.distTags?.latest ?? null,
-      alerts: upstreamSignal.alerts ?? [],
-    } : null,
+    upstream: upstreamSignal
+      ? {
+          probedAt: upstreamSignal.probedAt,
+          dshLatest: upstreamSignal.upstream?.dsh?.distTags?.latest ?? null,
+          dshNext: upstreamSignal.upstream?.dsh?.distTags?.next ?? null,
+          mcpClientLatest: upstreamSignal.upstream?.mcpClient?.distTags?.latest ?? null,
+          alerts: upstreamSignal.alerts ?? [],
+        }
+      : sanitizePreviousUpstream(previousStatus?.upstream),
     catalog: {
       revision: catalog.revision,
       count: catalog.connectors.length,
-      probedAt: healthSignal?.probedAt ?? null,
-      vantage: healthSignal?.vantage ?? null,
-      summary: healthSignal?.summary ?? null,
-      connectors: catalog.connectors.map(connector => {
-        const probe = healthById.get(connector.id)
-        return {
-          id: connector.id,
-          name: connector.name,
-          description: connector.description,
-          publisher: connector.publisher,
-          official: Boolean(connector.official),
-          authType: connector.auth?.type ?? 'none',
-          homepage: connector.homepage ?? null,
-          health: probe ? {
-            status: probe.status,
-            httpStatus: probe.httpStatus,
-            latencyMs: probe.latencyMs,
-          } : null,
-        }
-      }),
+      probedAt: healthSignal?.probedAt ?? (typeof preservedCatalog?.probedAt === 'string' ? preservedCatalog.probedAt : null),
+      vantage: healthSignal?.vantage ?? (typeof preservedCatalog?.vantage === 'string' ? preservedCatalog.vantage : null),
+      summary: catalogSummary,
+      connectors,
     },
     decisions: ledger.decisions,
     lessons: ledger.lessons,
@@ -87,17 +102,21 @@ export async function buildCockpit(options = {}) {
 
 /**
  * Publish index.html and status.json into <siteRoot>/dsh-connector-hub/ without touching
- * catalog/, oauth/, or plugin/. Never commits or pushes.
+ * catalog/, oauth/, or plugin/. Preserves existing probe/upstream data when omitted.
+ * Never commits or pushes.
  */
 export async function publishCockpit(options = {}) {
   const siteRoot = resolve(options.siteRoot ?? defaultSiteRoot)
   if (!(await stat(resolve(siteRoot, '.git')).catch(() => null))) {
     throw new Error(`Site checkout is missing .git: ${siteRoot}`)
   }
-  const built = await buildCockpit(options)
   const targetDir = resolve(siteRoot, 'dsh-connector-hub')
   const htmlPath = resolve(targetDir, 'index.html')
   const statusPath = resolve(targetDir, 'status.json')
+  const built = await buildCockpit({
+    ...options,
+    previousStatusPath: options.previousStatusPath ?? statusPath,
+  })
   await atomicWrite(htmlPath, built.html)
   await atomicWrite(statusPath, built.statusJson)
   return {
@@ -105,6 +124,43 @@ export async function publishCockpit(options = {}) {
     statusPath,
     catalogCount: built.status.catalog.count,
     version: built.status.plugin.latestRecordedVersion,
+  }
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function sanitizeHealth(entry) {
+  return {
+    status: typeof entry.status === 'string' ? entry.status : 'unknown',
+    httpStatus: typeof entry.httpStatus === 'number' ? entry.httpStatus : null,
+    latencyMs: typeof entry.latencyMs === 'number' ? entry.latencyMs : null,
+  }
+}
+
+function sanitizePreviousUpstream(upstream) {
+  if (!isPlainObject(upstream)) return null
+  return {
+    probedAt: typeof upstream.probedAt === 'string' ? upstream.probedAt : null,
+    dshLatest: typeof upstream.dshLatest === 'string' ? upstream.dshLatest : null,
+    dshNext: typeof upstream.dshNext === 'string' ? upstream.dshNext : null,
+    mcpClientLatest: typeof upstream.mcpClientLatest === 'string' ? upstream.mcpClientLatest : null,
+    alerts: Array.isArray(upstream.alerts) ? upstream.alerts.filter(item => typeof item === 'string') : [],
+  }
+}
+
+function buildPreservedSummary(connectors, prevSummary) {
+  const healthy = connectors.filter(c => c.health?.status === 'healthy').length
+  const degraded = connectors.filter(c => c.health?.status === 'degraded').length
+  const down = connectors.filter(c => c.health?.status === 'down').length
+  return {
+    total: connectors.length,
+    healthy,
+    degraded,
+    down,
+    watchlistTotal: typeof prevSummary?.watchlistTotal === 'number' ? prevSummary.watchlistTotal : 0,
+    watchlistReachable: typeof prevSummary?.watchlistReachable === 'number' ? prevSummary.watchlistReachable : 0,
   }
 }
 

@@ -194,6 +194,81 @@ describe('autonomy cockpit generator', () => {
     expect(JSON.parse(await readFile(published.statusPath, 'utf8')).catalog.count).toBe(built.status.catalog.count)
     expect(await readFile(resolve(fakeSite, 'dsh-connector-hub/catalog/v1/index.json'), 'utf8')).toBe('keep-v1\n')
   })
+
+  it('preserves existing probe and upstream data when republished without fresh signals', async () => {
+    const fakeSite = await makeTempDir('autonomy-cockpit-preserve-')
+    await mkdir(resolve(fakeSite, '.git'))
+
+    await publishCockpit({
+      repoRoot,
+      siteRoot: fakeSite,
+      healthSignal: {
+        probedAt: '2026-12-10T00:18:00.000Z',
+        vantage: 'cloud',
+        summary: { total: 20, healthy: 19, degraded: 1, down: 0, watchlistTotal: 2, watchlistReachable: 2 },
+        connectors: [
+          { id: 'notion', status: 'healthy', httpStatus: 401, latencyMs: 120 },
+          { id: 'tencent-meeting', status: 'degraded', httpStatus: 500, latencyMs: 230 },
+        ],
+      },
+      upstreamSignal: {
+        probedAt: '2026-12-10T00:18:00.000Z',
+        upstream: {
+          dsh: { distTags: { latest: '0.2.2-rc.5', next: '0.2.2-rc.5' } },
+          mcpClient: { distTags: { latest: '2.5.0' } },
+        },
+        alerts: [],
+      },
+    })
+
+    // Republish without --health / --upstream (as release.yml and catalog-sync.yml do)
+    const republished = await publishCockpit({ repoRoot, siteRoot: fakeSite })
+    const preserved = JSON.parse(await readFile(republished.statusPath, 'utf8'))
+    expect(preserved.upstream).toEqual({
+      probedAt: '2026-12-10T00:18:00.000Z',
+      dshLatest: '0.2.2-rc.5',
+      dshNext: '0.2.2-rc.5',
+      mcpClientLatest: '2.5.0',
+      alerts: [],
+    })
+    expect(preserved.catalog.probedAt).toBe('2026-12-10T00:18:00.000Z')
+    expect(preserved.catalog.vantage).toBe('cloud')
+    expect(preserved.catalog.summary.healthy).toBe(1)
+    expect(preserved.catalog.summary.degraded).toBe(1)
+    expect(preserved.catalog.summary.watchlistTotal).toBe(2)
+    expect(preserved.catalog.summary.watchlistReachable).toBe(2)
+    expect(preserved.catalog.connectors.find((c: { id: string }) => c.id === 'notion')?.health).toEqual({
+      status: 'healthy',
+      httpStatus: 401,
+      latencyMs: 120,
+    })
+
+    // Subsequent publish WITH fresh signals cleanly replaces preserved data
+    await publishCockpit({
+      repoRoot,
+      siteRoot: fakeSite,
+      healthSignal: {
+        probedAt: '2026-12-11T00:18:00.000Z',
+        vantage: 'local-cn',
+        summary: { total: 20, healthy: 20, degraded: 0, down: 0, watchlistTotal: 2, watchlistReachable: 2 },
+        connectors: [{ id: 'notion', status: 'healthy', httpStatus: 401, latencyMs: 85 }],
+      },
+      upstreamSignal: {
+        probedAt: '2026-12-11T00:18:00.000Z',
+        upstream: {
+          dsh: { distTags: { latest: '0.2.3', next: '0.2.3' } },
+          mcpClient: { distTags: { latest: '2.6.0' } },
+        },
+        alerts: ['check'],
+      },
+    })
+    const refreshed = JSON.parse(await readFile(republished.statusPath, 'utf8'))
+    expect(refreshed.upstream.dshLatest).toBe('0.2.3')
+    expect(refreshed.upstream.alerts).toEqual(['check'])
+    expect(refreshed.catalog.vantage).toBe('local-cn')
+    expect(refreshed.catalog.connectors.find((c: { id: string }) => c.id === 'notion')?.health.latencyMs).toBe(85)
+    expect(refreshed.catalog.connectors.find((c: { id: string }) => c.id === 'tencent-meeting')?.health).toBeNull()
+  })
 })
 
 describe('autonomy release helpers', () => {

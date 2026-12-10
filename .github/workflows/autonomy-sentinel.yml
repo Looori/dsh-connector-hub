@@ -2,7 +2,8 @@ name: Autonomy Sentinel
 
 on:
   schedule:
-    - cron: '0 2 * * *'
+    # 23:18 UTC = 07:18 AM Asia/Singapore (off-peak minute to avoid GitHub Actions :00 congestion)
+    - cron: '18 23 * * *'
   workflow_dispatch:
   push:
     branches: [main]
