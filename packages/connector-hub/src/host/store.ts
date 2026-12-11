@@ -1,6 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, rename, stat, unlink } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import {
   ConnectorConfigError,
   emptyConnectorConfig,
@@ -8,13 +7,14 @@ import {
   type ConnectorConfig,
 } from '../shared/config'
 import { DEFAULT_ENTRY_PLACEMENT, isEntryPlacement, type EntryPlacement } from '../shared/entry-placement'
-
-interface FileFingerprint {
-  mtimeMs: number
-  ctimeMs: number
-  size: number
-  ino: number
-}
+import {
+  fingerprintFile,
+  isErrorCode,
+  readConfigFile,
+  sameFingerprint,
+  writeAtomically,
+  type FileFingerprint,
+} from './atomic-file'
 
 interface CacheEntry {
   config: ConnectorConfig
@@ -106,32 +106,14 @@ export class ConnectorStore {
     return result
   }
 
-  private async readDisk(): Promise<CacheEntry> {
-    const before = await fingerprintFile(this.filePath)
-    if (before === null) return { config: emptyConnectorConfig(), fingerprint: null }
-
-    let text: string
-    try {
-      text = await readFile(this.filePath, 'utf8')
-    } catch (error) {
-      if (isErrorCode(error, 'ENOENT')) {
-        return { config: emptyConnectorConfig(), fingerprint: null }
-      }
-      throw error
-    }
-
-    let value: unknown
-    try {
-      value = JSON.parse(text)
-    } catch {
-      throw new ConnectorConfigError('connector config is not valid JSON', 'invalid')
-    }
-    const config = parseConnectorConfig(value)
-    const after = await fingerprintFile(this.filePath)
-    if (!sameFingerprint(before, after)) {
-      throw new ConnectorConfigError('connector config changed while reading; retry on the next reconciliation', 'invalid')
-    }
-    return { config, fingerprint: after }
+  private readDisk(): Promise<CacheEntry> {
+    return readConfigFile({
+      filePath: this.filePath,
+      empty: emptyConnectorConfig,
+      parse: parseConnectorConfig,
+      invalidJsonError: () => new ConnectorConfigError('connector config is not valid JSON', 'invalid'),
+      changedError: () => new ConnectorConfigError('connector config changed while reading; retry on the next reconciliation', 'invalid'),
+    })
   }
 
   private async writeDisk(config: ConnectorConfig): Promise<void> {
@@ -144,42 +126,4 @@ export class ConnectorStore {
 
 export function createConnectorStore(dshHome: string): ConnectorStore {
   return new ConnectorStore(dshHome)
-}
-
-async function writeAtomically(path: string, contents: string): Promise<void> {
-  await mkdir(dirname(path), { recursive: true })
-  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
-  try {
-    const handle = await open(temporary, 'wx', 0o600)
-    try {
-      await handle.writeFile(contents, 'utf8')
-      await handle.sync()
-    } finally {
-      await handle.close()
-    }
-    await rename(temporary, path)
-  } catch (error) {
-    await unlink(temporary).catch(() => {})
-    throw error
-  }
-}
-
-async function fingerprintFile(path: string): Promise<FileFingerprint | null> {
-  try {
-    const info = await stat(path)
-    return { mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, size: info.size, ino: info.ino }
-  } catch (error) {
-    if (isErrorCode(error, 'ENOENT')) return null
-    throw error
-  }
-}
-
-function sameFingerprint(left: FileFingerprint | null, right: FileFingerprint | null): boolean {
-  if (left === null || right === null) return left === right
-  return left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs
-    && left.size === right.size && left.ino === right.ino
-}
-
-function isErrorCode(error: unknown, code: string): boolean {
-  return error !== null && typeof error === 'object' && 'code' in error && error.code === code
 }

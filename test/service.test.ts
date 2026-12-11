@@ -6,6 +6,7 @@ import { CatalogService } from '../packages/connector-hub/src/host/catalog'
 import { MountManager } from '../packages/connector-hub/src/host/mounts'
 import { MemorySecretStore } from '../packages/connector-hub/src/host/secrets'
 import { ConnectorHubService } from '../packages/connector-hub/src/host/service'
+import { SessionPolicyStore } from '../packages/connector-hub/src/host/session-store'
 import { ConnectorStore } from '../packages/connector-hub/src/host/store'
 
 const cleanups = []
@@ -372,6 +373,37 @@ describe('ConnectorHubService API Key lifecycle', () => {
     await completeOAuth({ v: 1, tokens: { access_token: 'fresh', expires_at: Date.now() + 60_000 } })
     expect((await fixture.store.read()).connectors.amap.toolPolicy).toBeUndefined()
   })
+  it('manages per-session connector toggles, enforces unknown ID rejection, and cleans up on global removal', async () => {
+    const fixture = await startFixture()
+    await fixture.service.connectApiKey('amap', 'api-secret')
+
+    const initial = await fixture.service.getSessionConnectors('sess-a')
+    expect(initial).toMatchObject({
+      sessionId: 'sess-a',
+      inheritedFrom: null,
+      connectors: [{
+        id: 'amap',
+        enabledInSession: true,
+        globallyEnabled: true,
+        status: 'connected',
+        availableToolCount: 1,
+      }],
+    })
+
+    const disabled = await fixture.service.setSessionConnector('sess-a', 'amap', false)
+    expect(disabled.connectors[0].enabledInSession).toBe(false)
+
+    // Session B stays independent
+    const sessionB = await fixture.service.getSessionConnectors('sess-b')
+    expect(sessionB.connectors[0].enabledInSession).toBe(true)
+
+    await expect(fixture.service.setSessionConnector('sess-a', 'unknown-id', false)).rejects.toThrow('Connector is not added')
+    await expect(fixture.service.getSessionConnectors('constructor')).rejects.toThrow(/valid session identifier/)
+
+    // Global removal cleans up session policies
+    await fixture.service.remove('amap')
+    expect((await fixture.sessionStore.read()).sessions).toEqual({})
+  })
 })
 
 async function startFixture(options = {}) {
@@ -384,6 +416,8 @@ async function startFixture(options = {}) {
     fetchImpl: async () => Response.json(catalogValue),
   })
   const store = new ConnectorStore(home)
+  const sessionStore = new SessionPolicyStore(home)
+  await sessionStore.read()
   const secrets = new MemorySecretStore()
   const context = fakeContext()
   const gateway = {
@@ -395,6 +429,7 @@ async function startFixture(options = {}) {
   const service = new ConnectorHubService({
     catalog: catalogService,
     store,
+    sessionStore,
     secrets,
     mounts,
     gateway,
@@ -405,7 +440,7 @@ async function startFixture(options = {}) {
     now: () => new Date('2026-11-03T10:30:00.000Z'),
   })
   await service.start()
-  return { service, store, secrets, mounts, context, catalogValue }
+  return { service, store, sessionStore, secrets, mounts, context, catalogValue }
 }
 
 function fakeContext() {

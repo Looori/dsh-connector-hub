@@ -118,6 +118,17 @@ export const zh = {
   disabledToast: '已停用连接器，所有会话已移除它的工具。',
   enabledToast: '已启用连接器。',
   removedToast: '已删除连接器及其凭据。',
+  sessionConnectorsButton: '会话连接器',
+  sessionConnectorsCount: '连接器 {active}/{total}',
+  sessionConnectorsTitle: '当前会话的连接器',
+  sessionConnectorsDescription: '仅控制当前会话可见与可调用的连接器工具，不影响其他会话或全局连接配置。',
+  sessionConnectorsInherited: '当前默认继承自父会话 {id}；调整任意开关后将保存为当前会话的独立配置。',
+  sessionConnectorsEmpty: '还没有已添加的连接器。请先在 Plugins 的「连接器」页添加。',
+  sessionConnectorGloballyDisabled: '已在全局停用',
+  sessionConnectorToolsCount: '{count} 个工具',
+  sessionConnectorToolOne: '1 个工具',
+  sessionConnectorToggledOn: '已在此会话启用「{name}」。',
+  sessionConnectorToggledOff: '已在此会话停用「{name}」，模型将不再看到它的工具。',
 } as const
 
 export const en: Record<keyof typeof zh, string> = {
@@ -240,6 +251,17 @@ export const en: Record<keyof typeof zh, string> = {
   disabledToast: 'Connector disabled. Its tools were removed from every session.',
   enabledToast: 'Connector enabled.',
   removedToast: 'Connector and its credentials removed.',
+  sessionConnectorsButton: 'Connectors',
+  sessionConnectorsCount: 'Connectors {active}/{total}',
+  sessionConnectorsTitle: 'Session connectors',
+  sessionConnectorsDescription: 'Enable or disable connectors for this session only without changing other sessions or global settings.',
+  sessionConnectorsInherited: 'Inherited from parent session {id}. Changing any toggle creates an override for this session.',
+  sessionConnectorsEmpty: 'No connectors added yet. Add connectors in Plugins → Connectors first.',
+  sessionConnectorGloballyDisabled: 'Disabled globally',
+  sessionConnectorToolsCount: '{count} tools',
+  sessionConnectorToolOne: '1 tool',
+  sessionConnectorToggledOn: 'Enabled “{name}” in this session.',
+  sessionConnectorToggledOff: 'Disabled “{name}” in this session.',
 }
 
 export type LocaleKey = keyof typeof zh

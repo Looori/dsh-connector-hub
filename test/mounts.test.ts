@@ -50,7 +50,7 @@ function fixture(options = {}) {
   const context = {
     logger: { warn: (...args) => warnings.push(args) },
     get: name => name === 'tools' && !options.registryUnavailable
-      ? { schemas: () => tools.map(name => ({ name })) }
+      ? (options.toolsRegistry ?? { schemas: () => tools.map(name => ({ name })) })
       : undefined,
     plugin: (_plugin, config) => {
       if (options.mountError) throw options.mountError
@@ -210,6 +210,22 @@ describe('MountManager', () => {
     await unavailable.manager.reconcile(connectors)
     await delay(0)
     expect(unavailable.manager.list(connectors)[0]).toMatchObject({
+      status: 'failed',
+      error: 'DSH tool registry is unavailable',
+      tools: [],
+    })
+
+    const threwUnavailable = fixture({
+      autoStart: true,
+      toolsRegistry: {
+        getAll: () => {
+          throw Object.assign(new Error('unavailable'), { code: 'TOOL_REGISTRY_UNAVAILABLE' })
+        },
+      },
+    })
+    await threwUnavailable.manager.reconcile(connectors)
+    await delay(0)
+    expect(threwUnavailable.manager.list(connectors)[0]).toMatchObject({
       status: 'failed',
       error: 'DSH tool registry is unavailable',
       tools: [],

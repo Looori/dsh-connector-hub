@@ -1,6 +1,12 @@
-import { createHash } from 'node:crypto'
 import type { CatalogUpdate } from '../shared/catalog'
 import { getStoredConnector, type ConnectorConfig, type StoredConnector } from '../shared/config'
+import {
+  getSessionPolicy,
+  SessionPolicyError,
+  validateSessionId,
+  type SessionConnectorItem,
+  type SessionConnectorsResponse,
+} from '../shared/session-policy'
 import type { ConnectorProbeResult } from '../shared/status'
 import {
   evaluateToolPolicy,
@@ -19,7 +25,10 @@ import type { OAuthTokenRefresher } from './oauth-refresh'
 import { OAuthManager, type OAuthAttemptView, type OAuthStartResult } from './oauth'
 import { redactUrl } from './redact'
 import type { ConnectorSecret, OAuthSecret, SecretStore } from './secrets'
+import type { SessionConnectorEnforcer } from './session-enforcement'
+import type { SessionPolicyStore } from './session-store'
 import type { ConnectorStore } from './store'
+import { publicToolName } from './tools-compat'
 
 export class ConnectorHubError extends Error {
   constructor(message: string, readonly status = 400) {
@@ -56,6 +65,8 @@ export interface ConnectorHubServiceOptions {
   secrets: SecretStore
   mounts: MountManager
   gateway: GatewayEndpoints
+  sessionStore?: SessionPolicyStore
+  enforcer?: SessionConnectorEnforcer
   oauth?: OAuthManager
   oauthTokens?: OAuthTokenRefresher
   reauthRequired?: Set<string>
@@ -72,6 +83,8 @@ export class ConnectorHubService {
   private readonly secrets: SecretStore
   private readonly mounts: MountManager
   private readonly gateway: GatewayEndpoints
+  private readonly sessionStore?: SessionPolicyStore
+  private readonly enforcer?: SessionConnectorEnforcer
   private readonly oauth?: OAuthManager
   private readonly oauthTokens?: OAuthTokenRefresher
   private readonly reauthRequired: Set<string>
@@ -90,6 +103,8 @@ export class ConnectorHubService {
     this.secrets = options.secrets
     this.mounts = options.mounts
     this.gateway = options.gateway
+    this.sessionStore = options.sessionStore
+    this.enforcer = options.enforcer
     this.oauth = options.oauth
     this.oauthTokens = options.oauthTokens
     this.reauthRequired = options.reauthRequired ?? new Set()
@@ -109,7 +124,9 @@ export class ConnectorHubService {
 
   async start(): Promise<void> {
     const config = await this.store.read()
+    await this.sessionStore?.read()
     await this.mounts.reconcile(config.connectors)
+    this.enforcer?.syncAll()
   }
 
   async getCatalog(): Promise<CatalogResult & { updates: CatalogUpdate[] }> {
@@ -349,6 +366,41 @@ export class ConnectorHubService {
     })
   }
 
+  getSessionConnectors(rawSessionId: string): Promise<SessionConnectorsResponse> {
+    return this.serialize(async () => {
+      const sessionId = parseSessionIdOrThrow(rawSessionId)
+      const config = await this.sync()
+      await this.enforcer?.ensureLineageLoaded(sessionId)
+      return this.buildSessionConnectorsResponse(config, sessionId)
+    })
+  }
+
+  setSessionConnector(rawSessionId: string, id: string, enabled: boolean): Promise<SessionConnectorsResponse> {
+    return this.serialize(async () => {
+      if (!this.sessionStore) throw new ConnectorHubError('Session policy store is unavailable', 500)
+      const sessionId = parseSessionIdOrThrow(rawSessionId)
+      const config = await this.sync()
+      if (!getStoredConnector(config.connectors, id)) {
+        throw new ConnectorHubError('Connector is not added', 404)
+      }
+      await this.enforcer?.ensureLineageLoaded(sessionId)
+      const policy = this.sessionPolicyFor(sessionId)
+      const keepEmptyOverride = policy.inheritedFrom !== null || this.enforcer?.hasSubagentParent(sessionId) === true
+      try {
+        await this.sessionStore.setConnectorEnabled(sessionId, id, enabled, {
+          seedDisabled: policy.disabled,
+          keepEmptyOverride,
+          protectedSessionIds: this.enforcer?.protectedSessionIds(),
+        })
+      } catch (error) {
+        if (error instanceof SessionPolicyError) throw new ConnectorHubError(error.message)
+        throw error
+      }
+      this.enforcer?.syncAll()
+      return this.buildSessionConnectorsResponse(config, sessionId)
+    })
+  }
+
   remove(id: string): Promise<{ removed: true }> {
     return this.serialize(async () => {
       const config = await this.sync()
@@ -362,6 +414,21 @@ export class ConnectorHubService {
       await this.store.update(draft => {
         if (Object.hasOwn(draft.connectors, id)) delete draft.connectors[id]
       })
+      if (this.sessionStore) {
+        const snapshot = this.sessionStore.snapshot()
+        if (snapshot && this.enforcer) {
+          await Promise.all(
+            Object.entries(snapshot.sessions)
+              .filter(([, entry]) => entry.disabledConnectors.includes(id))
+              .map(([sessionId]) => this.enforcer?.ensureLineageLoaded(sessionId)),
+          )
+        }
+        const changed = await this.sessionStore.removeConnectorEverywhere(id, {
+          shouldKeepEmpty: sessionId => this.enforcer?.hasSubagentParent(sessionId) ?? false,
+          protectedSessionIds: this.enforcer?.protectedSessionIds(),
+        })
+        if (changed) this.enforcer?.syncAll()
+      }
       this.reauthRequired.delete(id)
       this.probes.delete(id)
       this.gateway.clearDiscoveredTools?.(id)
@@ -375,7 +442,46 @@ export class ConnectorHubService {
   private async sync(): Promise<ConnectorConfig> {
     const { config, changed } = await this.store.reloadIfChanged()
     if (changed) await this.mounts.reconcile(config.connectors)
+    const sessionReload = await this.sessionStore?.reloadIfChanged()
+    if (changed || sessionReload?.changed) this.enforcer?.syncAll()
     return config
+  }
+
+  private sessionPolicyFor(sessionId: string): { disabled: string[], inheritedFrom: string | null } {
+    if (this.enforcer) {
+      const effective = this.enforcer.effectivePolicy(sessionId)
+      return { disabled: effective.disabled, inheritedFrom: effective.inheritedFrom }
+    }
+    const entry = getSessionPolicy(this.sessionStore?.snapshot()?.sessions, sessionId)
+    return { disabled: entry ? [...entry.disabledConnectors] : [], inheritedFrom: null }
+  }
+
+  private buildSessionConnectorsResponse(config: ConnectorConfig, sessionId: string): SessionConnectorsResponse {
+    const { disabled, inheritedFrom } = this.sessionPolicyFor(sessionId)
+    const disabledSet = new Set(disabled)
+    const connectors: SessionConnectorItem[] = Object.entries(config.connectors).map(([id, connector]) => {
+      const probe = this.probes.get(id) ?? null
+      const mount = this.mounts.list(
+        { [id]: connector },
+        probe ? { [id]: probe } : {},
+        this.reauthRequired,
+      )[0]
+      return {
+        id,
+        enabledInSession: !disabledSet.has(id),
+        globallyEnabled: connector.enabled,
+        status: mount.status,
+        toolPolicy: normalizeToolPolicy(connector.toolPolicy) ?? null,
+        tools: mount.tools,
+        availableToolCount: mount.tools.length,
+      }
+    })
+    return {
+      sessionId,
+      inheritedFrom,
+      connectors,
+      liveTools: this.enforcer?.liveSessionTools(sessionId) ?? null,
+    }
   }
 
   private async views(config: ConnectorConfig): Promise<ConnectorView[]> {
@@ -461,15 +567,10 @@ export class ConnectorHubService {
   }
 }
 
-const MAX_PUBLIC_NAME_LENGTH = 64
-const INVALID_NAME_CHARS = /[^A-Za-z0-9_-]/g
-const HASH_LENGTH = 12
-
-/** Mirrors @deepseek-ai/dsh-mcp-client publicToolName naming invariants. */
-function publicToolName(serverName: string, rawName: string): string {
-  const joined = `mcp__${serverName}__${rawName}`
-  const normalized = joined.replace(INVALID_NAME_CHARS, '_')
-  if (normalized === joined && normalized.length <= MAX_PUBLIC_NAME_LENGTH) return normalized
-  const hash = createHash('sha256').update(`${serverName}\0${rawName}`).digest('hex').slice(0, HASH_LENGTH)
-  return `${normalized.slice(0, MAX_PUBLIC_NAME_LENGTH - HASH_LENGTH - 1)}_${hash}`
+function parseSessionIdOrThrow(value: unknown): string {
+  try {
+    return validateSessionId(value)
+  } catch (error) {
+    throw new ConnectorHubError(error instanceof Error ? error.message : 'Invalid session id')
+  }
 }

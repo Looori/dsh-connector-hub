@@ -52,12 +52,12 @@ GitHub uses device authorization and shows a one-time code in the authorization 
 
 Enter the raw credential shown by the provider. For services that require Bearer authentication, the gateway adds the prefix and avoids duplicating it if already present.
 
-Connected tools are mounted at the profile root and become available to sessions in that profile. You can probe, remount, configure **Tool permissions** (gateway-level read-only guardrails and per-tool allow/disable controls), disable, re-enable, replace credentials, or remove a connector from **Yours**.
+Connected tools are mounted at the profile root and become available to sessions in that profile. From the conversation composer bar, you can toggle connected connectors on or off per session (persisted across restarts, inherited by subagents, and enforced via `agent.ctx.tools.restrict()` + `guard()`). You can also probe, remount, configure **Tool permissions** (gateway-level read-only guardrails and per-tool allow/disable controls), disable, re-enable, replace credentials, or remove a connector from **Yours**.
 
 ## Credential storage and network behavior
 
 - API Keys and OAuth tokens are stored in macOS Keychain under service `dsh-connector-hub`; the account is the connector ID.
-- Non-secret configuration is stored in `$DSH_HOME/connector-hub/connectors.json` and shared across profiles.
+- Non-secret configuration is stored in `$DSH_HOME/connector-hub/connectors.json` (shared across profiles), and per-session connector toggles are stored in `$DSH_HOME/connector-hub/session-policies.json` (`0o600`, no credentials).
 - OAuth access tokens refresh automatically. Concurrent Desktop and dsh web processes coordinate refreshes to avoid invalidating each other's rotated refresh tokens.
 - MCP clients connect through a loopback-only credential gateway. Credentials are injected there and are not written into MCP client configuration.
 - Optional **Read-only guardrail** and per-tool filters are enforced directly in the local credential gateway: blocked tools are stripped from `tools/list` responses and hard-blocked on `tools/call` before requests or credentials leave your machine.
@@ -70,7 +70,7 @@ Removing a connector deletes its local credential. Where supported, the plugin a
 - macOS only; Windows and Linux are not supported.
 - Remote Streamable HTTP MCP services only; no local stdio connectors.
 - No user-defined connectors outside the catalog.
-- No per-session switches or tool-call approval flow.
+- No per-tool-call approval flow inside the hub (use DSH tool approval and **Tool permissions** / per-session connector switches instead).
 - If a service is unavailable at startup, use **Remount** after it recovers.
 - Duplicate-name guidance only covers mount failures observed by this plugin. If this plugin mounts first and a manually configured MCP client with the same name fails afterward, that error appears only in the DSH logs.
 

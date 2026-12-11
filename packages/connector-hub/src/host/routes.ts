@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { isEntryPlacement } from '../shared/entry-placement'
+import { isValidSessionId } from '../shared/session-policy'
 import { validateToolPolicy } from '../shared/tool-policy'
 import { OAuthFlowError } from './oauth'
 import { safeErrorMessage } from './redact'
@@ -101,6 +102,15 @@ export function registerHostRoutes(
       const body = await jsonBody(request, ['id'])
       return service.remove(stringId(body.id))
     }),
+    route('/api/connector-hub/session-connectors', 'POST', async request => {
+      const body = await jsonBody(request, ['sessionId'])
+      return service.getSessionConnectors(sessionIdField(body.sessionId))
+    }),
+    route('/api/connector-hub/set-session-connector', 'POST', async request => {
+      const body = await jsonBody(request, ['sessionId', 'id', 'enabled'])
+      if (typeof body.enabled !== 'boolean') throw new ConnectorHubError('enabled must be a boolean')
+      return service.setSessionConnector(sessionIdField(body.sessionId), stringId(body.id), body.enabled)
+    }),
   ]
 
   for (const item of routes) {
@@ -149,6 +159,13 @@ async function jsonBody(
 function stringId(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-z0-9-]{1,24}$/.test(value)) {
     throw new ConnectorHubError('id must be a valid connector id')
+  }
+  return value
+}
+
+function sessionIdField(value: unknown): string {
+  if (!isValidSessionId(value)) {
+    throw new ConnectorHubError('sessionId must be a valid session identifier')
   }
   return value
 }

@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "rel-2026-12-09-0.4.0-r2",
-  "mode": "idle",
-  "version": "0.4.0",
+  "id": "rel-2026-12-12-0.5.0-r1",
+  "mode": "full-release",
+  "version": "0.5.0",
   "tier": 2,
   "notes": {
-    "zh": "新增网关层只读工具护栏与按连接器工具权限管理（ADR-006）：可在「我的」页面为任意连接器一键开启「只读保护」或按单个工具启停，本地凭据网关以 fail-closed 双层机制过滤 tools/list（兼容 JSON 与 SSE）并在凭据注入与转发前拦截被禁用的 tools/call；配置持久化于 connectors.json 并支持跨进程即时同步。同时根治 E2E 并行构建竞争、OAuth 刷新/界面轮询并发覆盖等稳定性问题，并通过独立红队三轮对抗审计（0 高/中/低风险残留）。",
-    "en": "Adds gateway-level read-only tool guardrails and per-connector tool permissions (ADR-006): toggle Read-only guardrail or enable/disable individual tools for any connector in Yours, enforced fail-closed at the local credential gateway across tools/list (JSON and SSE) and pre-upstream tools/call with cross-process sync and persistence across restarts and credential rotations. Also resolves E2E parallel build clobbering, hardcoded mirror latency on CI, and OAuth/UI refresh race conditions. Verified with 3-round independent Red-Team security audit (PASS, 0 findings)."
+    "zh": "新增按会话连接器开关（v0.5.0，ADR-008）：可在对话输入栏左侧「会话连接器」按当前会话独立启停已接入的连接器，策略以文件锁与原子写入持久化在 $DSH_HOME/connector-hub/session-policies.json（mode 0600，不含凭据，上限 1000 条自动清理）。宿主层结合 agent.ctx.tools.restrict({ deny })（兼容 DSH 0.2.1–0.2.3+ schemas()/getAll() 与 PTC 工具绑定）及 fail-closed tools.guard() 强制拦截，支持子智能体实时继承与冷祖先持久化追溯、携带 parentSession 的分叉初始化、以及目录监听 + 同步指纹校验证明跨进程零窗口收敛。已通过 32 个测试文件共 302 项单测与真实 DSH Playwright E2E 验证，并通过三轮独立红队安全审计（RED_TEAM_VERDICT: PASS，0 高/中危残留）。",
+    "en": "Adds per-session connector toggles (v0.5.0, ADR-008): toggle enabled connectors independently for the active conversation from the composer bar (Session connectors), persisted atomically with cross-process advisory file locking and bounded retention (MAX_SESSION_POLICIES=1000, mode 0600, no credentials) in $DSH_HOME/connector-hub/session-policies.json. Enforced per Agent via atomic-swap agent.ctx.tools.restrict({ deny }) (supporting DSH 0.2.1–0.2.3+ schemas()/getAll() and PTC roots) paired with fail-closed tools.guard() (plus fs.watch reconciliation and synchronous disk fingerprint checks), dynamic subagent inheritance with cold ancestor hydration via sessionPersistence.stat(), startup fork seeding for parent-linked sessions, and race-guarded React UI controls. Verified across 32 test files / 302 tests (including real DSH multi-session + restart Playwright E2E) and a 3-round independent Red-Team security audit (RED_TEAM_VERDICT: PASS, 0 High/Medium remaining)."
   }
 }

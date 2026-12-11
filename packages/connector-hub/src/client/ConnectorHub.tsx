@@ -6,18 +6,21 @@ import {
   Menu,
   Modal,
   SegmentedTabs,
-  StateDot,
   Switch,
   Tag,
   Toast,
-  type StateDotState,
-  type TagTone,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ApiKeyAuth, CatalogConnector, LocalizedText } from '../shared/catalog'
-import type { ConnectorStatus } from '../shared/status'
 import type { ConnectorView } from '../host/service'
 import { createConnectorHubApi, type CatalogResponse, type ConnectorHubApi } from './api'
 import type { LocaleKey, Translate } from './locales'
+import {
+  ConnectorListIcon,
+  ConnectorStatusTag,
+  defaultResolveText,
+  errorMessage,
+  sharedUiStyles,
+} from './shared-ui'
 
 const DEFAULT_POLL_MS = 60_000
 const OAUTH_POLL_MS = 500
@@ -501,9 +504,7 @@ function MineRow(props: MineRowProps): ReactNode {
   return (
     <article style={styles.row} data-testid={`mine-row-${connector.id}`}>
       <DisclosureRow
-        icon={catalogItem
-          ? <img src={catalogItem.icon} alt="" style={styles.rowIcon} />
-          : <span style={styles.fallbackIcon} aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>}
+        icon={<ConnectorListIcon catalogItem={catalogItem} name={name} />}
         title={name}
         open={props.open}
         expandable
@@ -511,7 +512,7 @@ function MineRow(props: MineRowProps): ReactNode {
         onToggle={props.onToggle}
         collapsedContent={(
           <span style={styles.rowSummary}>
-            <Status status={connector.status} t={t} />
+            <ConnectorStatusTag status={connector.status} t={t} />
             {connector.toolPolicy?.readOnly && <Tag tone="info">{t('readOnlyBadge')}</Tag>}
             {blockedCount > 0 && (
               <Tag tone="neutral">{t('toolsBlockedBadge').replace('{count}', String(blockedCount))}</Tag>
@@ -1171,19 +1172,6 @@ function ConnectorIcon({ connector, resolveText, size }: {
   return <img src={connector.icon} alt={resolveText(connector.name)} width={size} height={size} style={styles.icon} />
 }
 
-function Status({ status, t }: { status: ConnectorStatus, t: Translate }): ReactNode {
-  const states: Record<ConnectorStatus, StateDotState> = {
-    connected: 'done', connecting: 'ongoing', failed: 'error', 'reauth-required': 'warning', disabled: 'idle',
-  }
-  const tones: Record<ConnectorStatus, TagTone> = {
-    connected: 'success', connecting: 'warning', failed: 'danger', 'reauth-required': 'warning', disabled: 'neutral',
-  }
-  const keys: Record<ConnectorStatus, LocaleKey> = {
-    connected: 'connected', connecting: 'connecting', failed: 'failed', 'reauth-required': 'reauthRequired', disabled: 'disabled',
-  }
-  return <Tag tone={tones[status]}><StateDot state={states[status]} /> {t(keys[status])}</Tag>
-}
-
 function authLabel(type: CatalogConnector['auth']['type'], t: Translate): string {
   return t(type === 'api-key' ? 'apiKey' : type === 'oauth' ? 'oauth' : 'none')
 }
@@ -1202,21 +1190,10 @@ function catalogItemFromView(view: ConnectorView): CatalogConnector {
   }
 }
 
-function defaultResolveText(text: LocalizedText): string {
-  return typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('zh') ? text.zh : text.en
-}
-
 function formatTime(value: string): string {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
-// Match the DisclosureRow leading slot as the DSH text size changes.
-const rowIconSize = 'calc(16px + var(--dsh-content-font-delta, 0px))'
 
 const styles = {
   page: { padding: 20, display: 'flex', flexDirection: 'column', gap: 16, color: 'var(--dsw-alias-label-primary)' },
@@ -1230,14 +1207,13 @@ const styles = {
   footerLink: { color: 'var(--dsw-alias-link)', textDecoration: 'underline', textUnderlineOffset: 3 },
   card: { border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 12, padding: 16, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 12 },
   cardHead: { display: 'flex', alignItems: 'center', gap: 10 },
-  grow: { flex: 1, minWidth: 0 },
+  grow: sharedUiStyles.grow,
   icon: { borderRadius: 10, objectFit: 'cover', flexShrink: 0 },
   description: { margin: 0, color: 'var(--dsw-alias-label-secondary)', lineHeight: 1.6, minHeight: 44 },
   tags: { display: 'flex', gap: 6, flexWrap: 'wrap' },
-  hint: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 12 },
+  hint: sharedUiStyles.hint,
   list: { display: 'flex', flexDirection: 'column', gap: 10 },
   row: { border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 10, padding: '4px 10px' },
-  rowIcon: { width: rowIconSize, height: rowIconSize, display: 'block', objectFit: 'contain' },
   rowSummary: { display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   rowActions: { display: 'inline-flex', alignItems: 'center', gap: 6 },
   details: { margin: '8px 0 12px', display: 'grid', gridTemplateColumns: 'max-content minmax(0, 1fr)', gap: '8px 16px', color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' },
@@ -1250,14 +1226,8 @@ const styles = {
   updateField: { display: 'contents' },
   tool: { display: 'inline-block', margin: '0 6px 4px 0' },
   empty: { minHeight: 220, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, color: 'var(--dsw-alias-label-secondary)' },
-  muted: { color: 'var(--dsw-alias-label-secondary)', margin: 0 },
-  error: { color: 'var(--dsw-alias-state-error-primary)', whiteSpace: 'pre-wrap' },
-  fallbackIcon: {
-    width: rowIconSize, height: rowIconSize, boxSizing: 'border-box',
-    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-    border: '1px solid var(--dsw-alias-border-l4)', borderRadius: 4,
-    fontSize: 'var(--dsh-content-font-size-secondary, 13px)', lineHeight: 1,
-  },
+  muted: sharedUiStyles.muted,
+  error: sharedUiStyles.error,
   form: { display: 'flex', flexDirection: 'column', gap: 10 },
   label: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13 },
   keyInput: { display: 'flex', alignItems: 'center', gap: 6 },

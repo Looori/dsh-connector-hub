@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-10",
+  "updatedAt": "2026-12-12",
   "decisions": [
     {
       "id": "ADR-001",
@@ -50,6 +50,13 @@
       "title": "Autonomous product discovery with independent Product Critic and constitutional identity invariants",
       "status": "accepted",
       "summary": "Grant the autonomous Brain authority to discover and add new product directions to .autonomy/intent.md via playbooks/product-discovery.md (triggered when open roadmap items fall below 2, every 14 days, or on major upstream DSH/MCP shifts). Guard against scope drift and vanity features by requiring multi-source sensing (upstream DSH source + external MCP trends + repo signals), an independent read-only Product Critic subagent verdict, machine-checked productIdentityInvariants in constitution.json, and live roadmap rendering in the public Autonomy Cockpit."
+    },
+    {
+      "id": "ADR-008",
+      "date": "2026-12-12",
+      "title": "Per-session connector toggles via agent/created, tools.restrict(), and fail-closed tools.guard()",
+      "status": "accepted",
+      "summary": "Problem: globally enabled connectors inject all MCP tools into every DSH session, bloating context and risking cross-context tool invocation. Decision: persist per-session disabled connector IDs atomically with cross-process advisory file locking and bounded retention (MAX_SESSION_POLICIES=1000) in $DSH_HOME/connector-hub/session-policies.json (preserving connectors.json schemaVersion 1 for full backward compatibility), enforce toggles per live Agent via both atomic-swap agent.ctx.tools.restrict({ deny }) (supporting both 0.2.1/0.2.2 schemas() and 0.2.3+ getAll()/PTC roots) and monotonic agent.ctx.tools.guard() (with synchronous stat-fingerprint cross-process refresh, fs.watch directory reconciliation, and fallback polling), dynamically inherit parent restrictions for subagents (hydrating cold ancestors via sessionPersistence.stat()), seed startup forks that carry header.parentSession (0.2.1-rc.5 forks and side conversations; ordinary forks on >=0.2.2-rc.5 omit parentSession upstream), expose owner-only POST /api/connector-hub/session-connectors and set-session-connector routes, and contribute a race-guarded session-scoped toggle control in conversation.input.left. Security impact: strictly tightens tool visibility/execution per session without altering credential storage or gateway forwarding; session IDs and connector IDs are strictly validated with Object.hasOwn lookups. Verification plan: unit tests across 0.2.1-rc.5 ToolRuntime and 0.2.3+ getAll()/PTC mocks (guard enforcement, cross-process sync, subagent inheritance, cold lineage lookup, atomic restrict error preservation, file lock concurrency), race-guarded React UI tests, full DSH Playwright E2E across two sessions and Host restart, plus independent Red-Team audit."
     }
   ],
   "lessons": [
@@ -97,6 +104,11 @@
       "id": "LES-009",
       "area": "release",
       "summary": "npm OIDC provenance publishes materialize asynchronously (~120-160s) and registry-meta's cache-busted ?t= full packument query bypasses Cloudflare CDN, whereas clean-room npm install reads the un-busted abbreviated corgi endpoint (Accept: application/vnd.npm.install-v1+json, max-age=300). Always give registry-meta >=6 min headroom, wait for the un-busted corgi install packument before npm install, and retry transient ETARGET/CDN propagation errors after wiping the isolated cache."
+    },
+    {
+      "id": "LES-010",
+      "area": "dsh-compatibility",
+      "summary": "Across DSH 0.2.1-rc.5..0.2.3-alpha.3, ToolsService replaced schemas() with getAll() and PTC roots omit binding names from getAll(), while ordinary forks >=0.2.2-rc.5 omit parentSession. Keep dual schemas()/getAll() adapters, acquire new restrict() handles before disposing old ones, guard cross-process JSON stores with advisory file locks + synchronous stat-fingerprint checks in tools.guard(), hydrate cold ancestors via sessionPersistence.stat(), and verify directory-picker-browse overlays on macOS Playwright E2E."
     }
   ]
 }

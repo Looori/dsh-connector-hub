@@ -6,6 +6,7 @@ import { createConnectorHubApi } from './api'
 import { ConnectorHub } from './ConnectorHub'
 import { ConnectorHubIcon, ConnectorHubPanel, EntryPlacementSettings, type EntryPlacementState } from './EntryPlacement'
 import { en, zh, type Translate } from './locales'
+import { SessionConnectorsControl } from './SessionConnectorsControl'
 
 const NS = 'connectorHub'
 const ID = 'connector-hub'
@@ -83,12 +84,24 @@ export function apply(ctx: Context): void {
     }
   }
 
-  client.slots.inject('plugins.bundle.config', () => client.slots.register(
+  client.effect(() => client.slots.inject('plugins.bundle.config', () => client.slots.register(
     { name: 'plugins.bundle.config', key: PACKAGE_NAME, locale: NS },
     (props: { t: Translate }) => createElement(EntryPlacementSettings, {
       t: props.t, getSnapshot, subscribe, save,
     }),
-  ))
+  )), 'connector-hub: entry-placement')
+
+  client.effect(() => client.slots.inject('conversation.input.left', () => client.slots.register(
+    { name: 'conversation.input.left', id: ID, locale: NS },
+    (props: { t: Translate, sessionId?: string }) => props.sessionId
+      ? createElement(SessionConnectorsControl, {
+        sessionId: props.sessionId,
+        t: props.t,
+        api,
+        resolveText,
+      })
+      : null,
+  )), 'connector-hub: session-connectors')
 
   client.effect(() => {
     const controller = new AbortController()

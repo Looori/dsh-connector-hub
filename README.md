@@ -10,7 +10,7 @@ DeepSeek Harness（DSH）的社区连接器插件：在 Plugins 页的「连接�
 - 支持 OAuth 授权码与设备授权、token 自动刷新，以及请求头或查询参数形式的 API Key；需要 Bearer 的服务会自动补前缀。
 - 企查查和 GitHub 使用 OAuth；GitHub 固定为只读，并启用 repos、issues、pull_requests、context、copilot、users 工具集。已有 API Key 连接只有在明确应用目录更新并完成 OAuth 后才会迁移。
 - 连接器挂载在 profile 根目录，添加后可由该 profile 的所有会话使用。
-- 支持试连、重新挂载、停用／启用、更换凭据、删除，以及按连接器配置网关层只读保护与单个工具开关（在本地凭据网关过滤 `tools/list` 并拦截被禁用的 `tools/call`）。
+- 支持试连、重新挂载、停用／启用、更换凭据、删除、按连接器配置网关层只读保护与单个工具开关（在本地凭据网关过滤 `tools/list` 并拦截被禁用的 `tools/call`），以及在对话输入栏按会话独立开关已启用的连接器。
 - 普通配置在各 profile 间共享，Desktop 与 dsh web 可以协同使用。
 
 ## 安装
@@ -33,7 +33,7 @@ dsh plugin --profile web add dsh-connector-hub
 ## 数据与安全
 
 - API Key 和 OAuth token 保存在 macOS 钥匙串，service 为 `dsh-connector-hub`，account 为连接器 ID。
-- 普通配置保存在 `$DSH_HOME/connector-hub/connectors.json`，不包含凭据。
+- 普通配置保存在 `$DSH_HOME/connector-hub/connectors.json`，按会话开关策略保存在 `$DSH_HOME/connector-hub/session-policies.json`，均不包含凭据。
 - 上游地址只能来自内置或远程精选目录，界面和 Host 接口不接受用户提供的任意 URL。
 - 本地凭据网关只监听 loopback，凭据不会进入 MCP 客户端配置。
 
@@ -41,7 +41,7 @@ dsh plugin --profile web add dsh-connector-hub
 
 - 仅支持 macOS 和远程 Streamable HTTP MCP 服务。
 - 不支持用户自行添加目录以外的连接器。
-- 不提供工具调用审批和按会话开关。
+- 不提供工具调用审批流程；全局工具策略在「我的 → 工具权限」按连接器配置，连接器也可按会话开关。
 - 启动时服务不可用需要手动重新挂载。
 - 同名 MCP 服务冲突的专门提示只覆盖本插件挂载失败的情况；如果本插件先挂载成功、手动配置的同名服务随后失败，错误只会出现在 DSH 日志中。
 

@@ -20,6 +20,8 @@ describe('Host routes', () => {
       ['/api/connector-hub/set-tool-policy', 'POST'],
       ['/api/connector-hub/probe', 'POST'],
       ['/api/connector-hub/remove', 'POST'],
+      ['/api/connector-hub/session-connectors', 'POST'],
+      ['/api/connector-hub/set-session-connector', 'POST'],
     ])
     expect(routes.every(route => route.requestBody === 'buffered')).toBe(true)
   })
@@ -156,6 +158,37 @@ describe('Host routes', () => {
     })
   })
 
+  it('validates session-connectors and set-session-connector bodies strictly', async () => {
+    const { service, routes } = routeFixture()
+    const listRoute = routes.find(route => route.path.endsWith('/session-connectors'))
+    const setRoute = routes.find(route => route.path.endsWith('/set-session-connector'))
+    service.getSessionConnectors.mockResolvedValue({ sessionId: 'sess-1', inheritedFrom: null, connectors: [], liveTools: null })
+    service.setSessionConnector.mockResolvedValue({ sessionId: 'sess-1', inheritedFrom: null, connectors: [], liveTools: null })
+
+    for (const bad of [{ sessionId: 'constructor' }, { sessionId: '../etc' }, { sessionId: 'sess-1', extra: true }]) {
+      expect((await listRoute.fetch(new Request('http://localhost', { method: 'POST', body: JSON.stringify(bad) }))).status).toBe(400)
+    }
+    for (const bad of [
+      { sessionId: 'sess-1', id: 'amap', enabled: 'no' },
+      { sessionId: 'sess-1', id: 'BAD', enabled: true },
+      { sessionId: 'sess-1', id: 'amap', enabled: false, url: 'https://evil.example' },
+    ]) {
+      expect((await setRoute.fetch(new Request('http://localhost', { method: 'POST', body: JSON.stringify(bad) }))).status).toBe(400)
+    }
+    expect(service.getSessionConnectors).not.toHaveBeenCalled()
+    expect(service.setSessionConnector).not.toHaveBeenCalled()
+
+    expect((await listRoute.fetch(new Request('http://localhost', {
+      method: 'POST', body: JSON.stringify({ sessionId: 'sess-1' }),
+    }))).status).toBe(200)
+    expect(service.getSessionConnectors).toHaveBeenCalledExactlyOnceWith('sess-1')
+
+    expect((await setRoute.fetch(new Request('http://localhost', {
+      method: 'POST', body: JSON.stringify({ sessionId: 'sess-1', id: 'amap', enabled: false }),
+    }))).status).toBe(200)
+    expect(service.setSessionConnector).toHaveBeenCalledExactlyOnceWith('sess-1', 'amap', false)
+  })
+
   it('returns safe JSON errors with the service status code', async () => {
     const { service, routes } = routeFixture()
     service.remove.mockRejectedValue(new ConnectorHubError('Unknown connector; key=secret', 404))
@@ -172,6 +205,7 @@ function routeFixture() {
     getCatalog: vi.fn(), refreshCatalog: vi.fn(), listConnectors: vi.fn(),
     connectApiKey: vi.fn(), startOAuth: vi.fn(), oauthStatus: vi.fn(), cancelOAuth: vi.fn(),
     remount: vi.fn(), setEnabled: vi.fn(), setToolPolicy: vi.fn(), probe: vi.fn(), remove: vi.fn(),
+    getSessionConnectors: vi.fn(), setSessionConnector: vi.fn(),
   }
   // Capture registrations through the same effect/register boundary used in production.
   const context = {

@@ -9,7 +9,10 @@ import { OAuthTokenRefresher } from './oauth-refresh'
 import { registerHostRoutes } from './routes'
 import { KeychainSecretStore } from './secrets'
 import { ConnectorHubService } from './service'
+import { SessionConnectorEnforcer } from './session-enforcement'
+import { SessionPolicyStore } from './session-store'
 import { ConnectorStore } from './store'
+import { publicToolName } from './tools-compat'
 
 export const name = 'connector-hub'
 
@@ -22,9 +25,28 @@ export async function apply(ctx: Context, config: ConnectorHubConfig = {}): Prom
   const dshHome = resolveDshHome()
   const store = new ConnectorStore(dshHome)
   await store.read()
+  const sessionStore = new SessionPolicyStore(dshHome)
+  await sessionStore.read()
   const secrets = new KeychainSecretStore()
   const reauthRequired = new Set<string>()
   let mounts: MountManager | undefined
+  let gatewayRef: CredentialGateway | undefined
+  const enforcer = new SessionConnectorEnforcer(ctx, sessionStore, {
+    knownToolNames: () => {
+      const connectors = store.snapshot()?.connectors ?? {}
+      const names = new Set<string>()
+      for (const [id, connector] of Object.entries(connectors)) {
+        for (const tool of gatewayRef?.getDiscoveredTools(id) ?? []) {
+          names.add(publicToolName(id, tool.name))
+        }
+        for (const disabledTool of connector.toolPolicy?.disabledTools ?? []) {
+          names.add(publicToolName(id, disabledTool))
+        }
+      }
+      return [...names]
+    },
+  })
+  enforcer.install()
   const oauthTokens = new OAuthTokenRefresher({
     secrets,
     dshHome,
@@ -48,22 +70,29 @@ export async function apply(ctx: Context, config: ConnectorHubConfig = {}): Prom
     secrets,
     oauthRefresher: oauthTokens,
   })
+  gatewayRef = gateway
   try {
     const catalog = new CatalogService({ dshHome, catalogUrl: config.catalogUrl })
-    mounts = new MountManager({ context: ctx, gateway })
+    mounts = new MountManager({
+      context: ctx,
+      gateway,
+      onChanged: () => enforcer.syncAll(),
+    })
     const oauth = new OAuthManager()
     const service = new ConnectorHubService({
-      catalog, store, secrets, mounts, gateway, oauth, oauthTokens, reauthRequired,
+      catalog, store, sessionStore, enforcer, secrets, mounts, gateway, oauth, oauthTokens, reauthRequired,
     })
     await service.start()
 
     ctx.effect(() => async () => {
+      enforcer.dispose()
       await oauth.close()
       await mounts?.dispose()
       await gateway.close()
     }, 'connector-hub: runtime')
     ctx.inject(['connection'], scope => registerHostRoutes(scope, service, store))
   } catch (error) {
+    enforcer.dispose()
     await gateway.close()
     throw error
   }

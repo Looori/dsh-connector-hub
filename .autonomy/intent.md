@@ -23,7 +23,7 @@ Make connecting DeepSeek Harness to high-value remote MCP services effortless, t
 
 ### Horizon 2 — High-Leverage Product Capabilities
 - [x] Gateway-level read-only tool guardrails & per-connector tool allow/deny filters (`v0.4.0`, `ADR-006`).
-- [ ] Per-session connector toggles (`agent/created` + `agent.ctx.tools.restrict()`).
+- [x] Per-session connector toggles (`agent/created` + `agent.ctx.tools.restrict()`, `v0.5.0`, `ADR-008`).
 - [ ] OAuth 2.0 Client Credentials flow for short-lived enterprise MCP tokens.
 - [ ] Cross-platform keychain & test matrix (macOS, Linux, Windows with 2.5 KiB credential chunking).
 - [ ] Automatic startup reconnect with bounded backoff & actionable diagnostics (port conflict, refresh failure).

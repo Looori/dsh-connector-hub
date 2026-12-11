@@ -1,4 +1,3 @@
-import { mkdir, open, stat, unlink } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import {
   discoverOAuthServerInfo,
@@ -8,10 +7,10 @@ import {
   type OAuthTokens,
 } from '@modelcontextprotocol/client'
 import type { StoredConnector } from '../shared/config'
+import { withFileLock } from './atomic-file'
 import type { ConnectorSecret, OAuthSecret, SecretStore } from './secrets'
 
 export const OAUTH_REFRESH_WINDOW_MS = 5 * 60 * 1000
-const LOCK_STALE_MS = 30_000
 
 interface OAuthTokenRefresherOptions {
   secrets: SecretStore
@@ -178,39 +177,6 @@ function secretFromTokens(
 
 function isInvalidGrant(error: unknown): boolean {
   return error instanceof OAuthError && error.code === OAuthErrorCode.InvalidGrant
-}
-
-async function withFileLock<T>(directory: string, id: string, operation: () => Promise<T>): Promise<T> {
-  await mkdir(directory, { recursive: true })
-  const path = resolve(directory, `${id}.lock`)
-  let handle
-  while (!handle) {
-    try {
-      handle = await open(path, 'wx', 0o600)
-      await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }), 'utf8')
-    } catch (error) {
-      if (!isErrorCode(error, 'EEXIST')) {
-        await handle?.close().catch(() => {})
-        throw error
-      }
-      const info = await stat(path).catch(error => {
-        if (isErrorCode(error, 'ENOENT')) return null
-        throw error
-      })
-      if (info && Date.now() - info.mtimeMs > LOCK_STALE_MS) await unlink(path).catch(() => {})
-      else await new Promise(resolve => setTimeout(resolve, 25))
-    }
-  }
-  try {
-    return await operation()
-  } finally {
-    await handle.close()
-    await unlink(path).catch(() => {})
-  }
-}
-
-function isErrorCode(error: unknown, code: string): boolean {
-  return error !== null && typeof error === 'object' && 'code' in error && error.code === code
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

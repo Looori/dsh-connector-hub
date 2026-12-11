@@ -9,6 +9,7 @@ import {
   type ProbeStatusInput,
 } from '../shared/status'
 import { safeErrorMessage } from './redact'
+import { tryListRegisteredToolNames, type ToolRuntimeCompat } from './tools-compat'
 
 type MountFiber = Fiber & PromiseLike<Fiber>
 type McpClientPlugin = typeof defaultMcpClient
@@ -17,9 +18,7 @@ interface GatewayEndpoints {
   endpoint(id: string): { url: string, headers: Record<string, string> }
 }
 
-interface ToolRegistry {
-  schemas(): ReadonlyArray<{ name: string }>
-}
+type ToolRegistry = Pick<ToolRuntimeCompat, 'schemas' | 'getAll'>
 
 export interface MountManagerOptions {
   context: Context
@@ -27,6 +26,7 @@ export interface MountManagerOptions {
   /** Test seam; production uses DSH's own mcp-client peer dependency. */
   mcpClient?: McpClientPlugin
   now?: () => Date
+  onChanged?: () => void
 }
 
 interface MountEntry {
@@ -60,6 +60,7 @@ export class MountManager {
   private readonly gateway: GatewayEndpoints
   private readonly mcpClient: McpClientPlugin
   private readonly now: () => Date
+  private readonly onChanged?: () => void
   private readonly mounts = new Map<string, MountEntry>()
   private queue: Promise<void> = Promise.resolve()
   private generation = 0
@@ -69,6 +70,7 @@ export class MountManager {
     this.gateway = options.gateway
     this.mcpClient = options.mcpClient ?? defaultMcpClient
     this.now = options.now ?? (() => new Date())
+    this.onChanged = options.onChanged
   }
 
   mount(id: string, connector: StoredConnector): Promise<ConnectorMountSnapshot> {
@@ -153,12 +155,16 @@ export class MountManager {
       })
       entry.fiber = fiber
       fiber.then(
-        () => { entry.settled = true },
+        () => {
+          entry.settled = true
+          this.onChanged?.()
+        },
         (error: unknown) => {
           entry.settled = true
           entry.error = safeErrorMessage(error)
           entry.errorCode = mountErrorCode(entry.error)
           this.context.logger.warn('connector-hub: %s mount failed: %s', id, entry.error)
+          this.onChanged?.()
         },
       )
     } catch (error) {
@@ -175,6 +181,7 @@ export class MountManager {
     if (!entry) return
     this.mounts.delete(id)
     await entry.fiber?.dispose()
+    this.onChanged?.()
   }
 
   private snapshot(
@@ -208,10 +215,10 @@ export class MountManager {
 
   private toolNames(id: string): string[] | null {
     const registry = this.context.get('tools') as ToolRegistry | undefined
-    if (!registry) return null
+    const registered = tryListRegisteredToolNames(registry)
+    if (registered === null) return null
     const prefix = `mcp__${id}__`
-    return registry.schemas()
-      .map(schema => schema.name)
+    return registered
       .filter(name => name.startsWith(prefix))
       .sort()
   }

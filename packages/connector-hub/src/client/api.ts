@@ -1,5 +1,6 @@
 import type { CatalogUpdate } from '../shared/catalog'
 import type { EntryPlacement } from '../shared/entry-placement'
+import type { SessionConnectorsResponse } from '../shared/session-policy'
 import type { ConnectorToolPolicy } from '../shared/tool-policy'
 import type { CatalogResult } from '../host/catalog'
 import type { OAuthAttemptView, OAuthStartResult } from '../host/oauth'
@@ -28,6 +29,11 @@ interface EntryPlacementApi {
   saveEntryPlacement(placement: EntryPlacement): Promise<{ placement: EntryPlacement }>
 }
 
+export interface SessionConnectorsApi {
+  getSessionConnectors(sessionId: string): Promise<SessionConnectorsResponse>
+  setSessionConnector(sessionId: string, id: string, enabled: boolean): Promise<SessionConnectorsResponse>
+}
+
 export class ConnectorHubApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message)
@@ -36,7 +42,9 @@ export class ConnectorHubApiError extends Error {
 }
 
 /** Browser transport for the owner-only Host routes. Keys only exist in request bodies. */
-export function createConnectorHubApi(fetchImpl: FetchImplementation = globalThis.fetch): ConnectorHubApi & EntryPlacementApi {
+export function createConnectorHubApi(
+  fetchImpl: FetchImplementation = globalThis.fetch,
+): ConnectorHubApi & EntryPlacementApi & SessionConnectorsApi {
   async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const response = await fetchImpl(`api/connector-hub/${path}`, init)
     const body = await response.json().catch(() => null) as unknown
@@ -76,6 +84,9 @@ export function createConnectorHubApi(fetchImpl: FetchImplementation = globalThi
       disabledTools: policy.disabledTools ?? [],
     }),
     remove: id => post<{ removed: true }>('remove', { id }),
+    getSessionConnectors: sessionId => post<SessionConnectorsResponse>('session-connectors', { sessionId }),
+    setSessionConnector: (sessionId, id, enabled) =>
+      post<SessionConnectorsResponse>('set-session-connector', { sessionId, id, enabled }),
   }
 }
 
