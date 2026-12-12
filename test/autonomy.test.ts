@@ -187,19 +187,32 @@ describe('autonomy probes', () => {
   it('detects when upstream DSH releases cross the declared engines upper bound', async () => {
     expect(satisfiesUpperMinor('0.2.9', '>=0.2.1-rc.5 <0.3.0')).toBe(true)
     expect(satisfiesUpperMinor('0.3.0-rc.1', '>=0.2.1-rc.5 <0.3.0')).toBe(false)
+    expect(satisfiesUpperMinor('0.3.0-rc.1', '>=0.2.1-rc.5 <0.4.0')).toBe(true)
+    expect(satisfiesUpperMinor('0.4.0-rc.1', '>=0.2.1-rc.5 <0.4.0')).toBe(false)
 
-    const report = await probeUpstream({
+    const compatible = await probeUpstream({
       repoRoot,
       fetchImpl: async (url: string) => {
         if (url.includes('dsh')) {
-          return new Response(JSON.stringify({ 'dist-tags': { latest: '0.2.5', next: '0.3.0-rc.1' } }), { status: 200 })
+          return new Response(JSON.stringify({ 'dist-tags': { latest: '0.2.2-rc.5', next: '0.3.0-rc.1' } }), { status: 200 })
         }
-        return new Response(JSON.stringify({ 'dist-tags': { latest: '2.2.0' } }), { status: 200 })
+        return new Response(JSON.stringify({ 'dist-tags': { latest: '2.5.0' } }), { status: 200 })
       },
     })
-    expect(report.upstream.dsh.distTags.latest).toBe('0.2.5')
-    expect(report.alerts.length).toBe(1)
-    expect(report.alerts[0]).toContain('0.3.0-rc.1')
+    expect(compatible.upstream.dsh.distTags.latest).toBe('0.2.2-rc.5')
+    expect(compatible.alerts).toEqual([])
+
+    const alertReport = await probeUpstream({
+      repoRoot,
+      fetchImpl: async (url: string) => {
+        if (url.includes('dsh')) {
+          return new Response(JSON.stringify({ 'dist-tags': { latest: '0.3.0', next: '0.4.0-rc.1' } }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ 'dist-tags': { latest: '2.5.0' } }), { status: 200 })
+      },
+    })
+    expect(alertReport.alerts.length).toBe(1)
+    expect(alertReport.alerts[0]).toContain('0.4.0-rc.1')
   })
 })
 

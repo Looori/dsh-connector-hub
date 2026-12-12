@@ -5,6 +5,11 @@ on:
     # 23:18 UTC = 07:18 AM Asia/Singapore (off-peak minute to avoid GitHub Actions :00 congestion)
     - cron: '18 23 * * *'
   workflow_dispatch:
+  workflow_run:
+    workflows:
+      - Release
+    types:
+      - completed
   push:
     branches: [main]
     paths:
@@ -24,6 +29,7 @@ concurrency:
 jobs:
   sentinel:
     name: Dual-Repo Auth, Health Probe & Cockpit Sync
+    if: github.event_name != 'workflow_run' || ((github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') && github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
     steps:
       - name: Mint cross-repo GitHub App token
@@ -63,6 +69,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: repo
+          ref: main
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Checkout looori.github.io
@@ -106,17 +113,34 @@ jobs:
 
       - name: Publish Autonomy Cockpit to looori.github.io
         if: vars.AUTONOMY_MODE != 'paused'
-        working-directory: site
+        working-directory: repo
         run: |
-          git config user.name "dsh-connector-hub-autonomy[bot]"
-          git config user.email "66784394+Looori@users.noreply.github.com"
-          git add dsh-connector-hub/index.html dsh-connector-hub/status.json
-          if git diff --cached --quiet; then
-            echo "No cockpit changes to publish."
-            exit 0
-          fi
-          git commit -m "Autonomy: update dsh-connector-hub cockpit & health radar"
-          git push origin main
+          git -C ../site config user.name "dsh-connector-hub-autonomy[bot]"
+          git -C ../site config user.email "66784394+Looori@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            if [ "$attempt" -gt 1 ]; then
+              sleep 3
+              git -C ../site fetch origin main
+              git -C ../site reset --hard origin/main
+              node scripts/autonomy/cockpit-build.mjs \
+                --target ../site \
+                --health "$RUNNER_TEMP/health.json" \
+                --upstream "$RUNNER_TEMP/upstream.json"
+              node scripts/autonomy/constitution-check.mjs --site ../site
+            fi
+            git -C ../site add dsh-connector-hub/index.html dsh-connector-hub/status.json
+            if git -C ../site diff --cached --quiet; then
+              echo "No cockpit changes to publish."
+              break
+            fi
+            git -C ../site commit -m "Autonomy: update dsh-connector-hub cockpit & health radar"
+            if git -C ../site push origin main; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+          done
 
       - name: Verify live Cockpit status.json SHA-256
         if: vars.AUTONOMY_MODE != 'paused'
@@ -127,7 +151,7 @@ jobs:
             --file "../site/dsh-connector-hub/status.json" \
             --attempts 18 --delay 10000
 
-      - name: Open or update upstream alert issue if needed
+      - name: Open or resolve upstream alert issue if needed
         if: vars.AUTONOMY_MODE != 'paused'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -135,10 +159,6 @@ jobs:
           node --input-type=module <<'EOF'
           import { readFileSync } from 'node:fs'
           const upstream = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/upstream.json`, 'utf8'))
-          if (!upstream.alerts?.length) {
-            console.log('No upstream compatibility alerts.')
-            process.exit(0)
-          }
           const token = process.env.GH_TOKEN
           const headers = {
             Authorization: `Bearer ${token}`,
@@ -146,7 +166,57 @@ jobs:
             'Content-Type': 'application/json',
           }
           const listRes = await fetch('https://api.github.com/repos/Looori/dsh-connector-hub/issues?state=open&labels=autonomy:upstream-alert', { headers })
-          const existing = listRes.ok ? await listRes.json() : []
+          if (!listRes.ok) throw new Error(`Failed to list upstream alert issues: HTTP ${listRes.status}`)
+          const rawIssues = await listRes.json()
+          const existing = Array.isArray(rawIssues)
+            ? rawIssues.filter(issue => issue && !issue.pull_request && Number.isInteger(issue.number))
+            : []
+
+          if (!upstream.upstream?.dsh?.ok) {
+            console.warn(`Upstream @deepseek-ai/dsh probe did not succeed (${upstream.upstream?.dsh?.error ?? 'unknown'}); skipping issue state changes.`)
+            process.exit(0)
+          }
+
+          if (!upstream.alerts?.length) {
+            console.log('No upstream compatibility alerts.')
+            if (existing.length > 0) {
+              const pkg = JSON.parse(readFileSync('repo/packages/connector-hub/package.json', 'utf8'))
+              const npmRes = await fetch('https://registry.npmjs.org/dsh-connector-hub/latest', {
+                headers: { Accept: 'application/json' },
+              }).catch(() => null)
+              const npmLatest = npmRes?.ok ? await npmRes.json().catch(() => null) : null
+              const npmEngines = npmLatest?.engines?.dsh ?? ''
+              const resolvedDshTags = Boolean(upstream.upstream.dsh.distTags?.latest || upstream.upstream.dsh.distTags?.next)
+              if (resolvedDshTags && npmEngines && npmEngines === pkg.engines?.dsh) {
+                for (const issue of existing) {
+                  const commentRes = await fetch(`https://api.github.com/repos/Looori/dsh-connector-hub/issues/${issue.number}/comments`, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({
+                      body: [
+                        `Resolved by \`dsh-connector-hub@${npmLatest.version}\` (\`engines.dsh: ${npmEngines}\`).`,
+                        '',
+                        `- \`dsh@latest\`: ${upstream.upstream.dsh.distTags.latest ?? 'n/a'}`,
+                        `- \`dsh@next\`: ${upstream.upstream.dsh.distTags.next ?? 'n/a'}`,
+                      ].join('\n'),
+                    }),
+                  })
+                  if (!commentRes.ok) throw new Error(`Failed to comment on alert issue #${issue.number}: HTTP ${commentRes.status}`)
+                  const closeRes = await fetch(`https://api.github.com/repos/Looori/dsh-connector-hub/issues/${issue.number}`, {
+                    method: 'PATCH',
+                    headers,
+                    body: JSON.stringify({ state: 'closed' }),
+                  })
+                  if (!closeRes.ok) throw new Error(`Failed to close alert issue #${issue.number}: HTTP ${closeRes.status}`)
+                  console.log(`Closed resolved upstream alert issue #${issue.number}.`)
+                }
+              } else {
+                console.log(`Waiting for npm latest engines (${npmEngines || 'n/a'}) to match repo (${pkg.engines?.dsh}) before closing #${existing[0].number}.`)
+              }
+            }
+            process.exit(0)
+          }
+
           const title = '[Autonomy] Upstream DSH compatibility alert'
           const body = [
             'Detected upstream release alert during daily sentinel scan:',
@@ -184,6 +254,15 @@ jobs:
       - run: pnpm exec playwright install chromium
       - name: Install @deepseek-ai/dsh@next
         run: |
-          npm install --prefix "$RUNNER_TEMP/dsh-next" "@deepseek-ai/dsh@next" --registry=https://registry.npmjs.org
+          for attempt in 1 2 3; do
+            rm -rf "$RUNNER_TEMP/dsh-next"
+            if npm install --prefix "$RUNNER_TEMP/dsh-next" "@deepseek-ai/dsh@next" --registry=https://registry.npmjs.org --no-audit --no-fund; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 5
+          done
           echo "DSH_BIN=$RUNNER_TEMP/dsh-next/node_modules/@deepseek-ai/dsh/lib/bin.js" >> "$GITHUB_ENV"
       - run: pnpm test

@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "rel-2026-12-12-0.5.0-r1",
-  "mode": "idle",
-  "version": "0.5.0",
-  "tier": 2,
+  "id": "rel-2026-12-13-0.5.1-r1",
+  "mode": "full-release",
+  "version": "0.5.1",
+  "tier": 1,
   "notes": {
-    "zh": "新增按会话连接器开关（v0.5.0，ADR-008）：可在对话输入栏左侧「会话连接器」按当前会话独立启停已接入的连接器，策略以文件锁与原子写入持久化在 $DSH_HOME/connector-hub/session-policies.json（mode 0600，不含凭据，上限 1000 条自动清理）。宿主层结合 agent.ctx.tools.restrict({ deny })（兼容 DSH 0.2.1–0.2.3+ schemas()/getAll() 与 PTC 工具绑定）及 fail-closed tools.guard() 强制拦截，支持子智能体实时继承与冷祖先持久化追溯、携带 parentSession 的分叉初始化、以及目录监听 + 同步指纹校验证明跨进程零窗口收敛。已通过 32 个测试文件共 302 项单测与真实 DSH Playwright E2E 验证，并通过三轮独立红队安全审计（RED_TEAM_VERDICT: PASS，0 高/中危残留）。",
-    "en": "Adds per-session connector toggles (v0.5.0, ADR-008): toggle enabled connectors independently for the active conversation from the composer bar (Session connectors), persisted atomically with cross-process advisory file locking and bounded retention (MAX_SESSION_POLICIES=1000, mode 0600, no credentials) in $DSH_HOME/connector-hub/session-policies.json. Enforced per Agent via atomic-swap agent.ctx.tools.restrict({ deny }) (supporting DSH 0.2.1–0.2.3+ schemas()/getAll() and PTC roots) paired with fail-closed tools.guard() (plus fs.watch reconciliation and synchronous disk fingerprint checks), dynamic subagent inheritance with cold ancestor hydration via sessionPersistence.stat(), startup fork seeding for parent-linked sessions, and race-guarded React UI controls. Verified across 32 test files / 302 tests (including real DSH multi-session + restart Playwright E2E) and a 3-round independent Red-Team security audit (RED_TEAM_VERDICT: PASS, 0 High/Medium remaining)."
+    "zh": "兼容 DeepSeek Harness 0.3.x 并修复上游哨兵回归（v0.5.1，LES-011）：将 engines.dsh 与 DSH 可选 peer 兼容范围扩展至 >=0.2.1-rc.5 <0.4.0（通过 @deepseek-ai/dsh@0.3.0-rc.1 全量 E2E、Native/PTC ToolsService 与严格版本兼容门禁验证）；修复 market/build.mjs 允许历史版本保留各自已发布的 engines.dsh；修复 session-toggles E2E 适配 0.3.0-rc.1 自适应目录选择器（通过 SSH_CONNECTION 走 browse 后端）；并在 CI/Sentinel 矩阵增加 npm 瞬态重试与告警自动关闭。",
+    "en": "Adds DeepSeek Harness 0.3.x compatibility and repairs upstream sentinel regression (v0.5.1, LES-011): expands engines.dsh and optional DSH peerDependencies to >=0.2.1-rc.5 <0.4.0 (verified against @deepseek-ai/dsh@0.3.0-rc.1 across full Playwright E2E, real ToolsService/Native/PTC registries, and dsh-app-boot compatibility checks); fixes market/build.mjs so historical published releases retain their own engines.dsh; updates session-toggles E2E to select the browse directory picker via SSH_CONNECTION across both 0.2.1-rc.5 and 0.3.0-rc.1; and hardens CI/Sentinel npm matrix installs and auto-closure of resolved upstream compatibility alerts."
   }
 }

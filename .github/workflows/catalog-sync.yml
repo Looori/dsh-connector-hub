@@ -57,26 +57,35 @@ jobs:
           pnpm catalog:build
           git diff --exit-code packages/connector-hub/catalog/index.json
 
-      - name: Publish catalog v3 & refresh Cockpit
+      - name: Publish catalog v3, refresh Cockpit & push to looori.github.io
         working-directory: repo
         run: |
-          node catalog/scripts/publish.mjs --target ../site --channel v3
-          node scripts/autonomy/cockpit-build.mjs --target ../site
-          node scripts/autonomy/constitution-check.mjs --site ../site
+          git -C ../site config user.name "dsh-connector-hub-autonomy[bot]"
+          git -C ../site config user.email "66784394+Looori@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            if [ "$attempt" -gt 1 ]; then
+              sleep 3
+              git -C ../site fetch origin main
+              git -C ../site reset --hard origin/main
+            fi
+            node catalog/scripts/publish.mjs --target ../site --channel v3
+            node scripts/autonomy/cockpit-build.mjs --target ../site
+            node scripts/autonomy/constitution-check.mjs --site ../site
 
-      - name: Push updated catalog v3 to looori.github.io
-        working-directory: site
-        run: |
-          git config user.name "dsh-connector-hub-autonomy[bot]"
-          git config user.email "66784394+Looori@users.noreply.github.com"
-          git add dsh-connector-hub/catalog/v3/index.json dsh-connector-hub/index.html dsh-connector-hub/status.json
-          if git diff --cached --quiet; then
-            echo "Catalog v3 is already up to date on looori.github.io."
-            exit 0
-          fi
-          REV=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("dsh-connector-hub/catalog/v3/index.json","utf8")).revision)')
-          git commit -m "Autonomy: publish catalog v3 ${REV}"
-          git push origin main
+            git -C ../site add dsh-connector-hub/catalog/v3/index.json dsh-connector-hub/index.html dsh-connector-hub/status.json
+            if git -C ../site diff --cached --quiet; then
+              echo "Catalog v3 is already up to date on looori.github.io."
+              break
+            fi
+            REV=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("../site/dsh-connector-hub/catalog/v3/index.json","utf8")).revision)')
+            git -C ../site commit -m "Autonomy: publish catalog v3 ${REV}"
+            if git -C ../site push origin main; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+          done
 
       - name: Verify live catalog v3 SHA-256
         working-directory: repo

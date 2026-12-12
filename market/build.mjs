@@ -63,7 +63,9 @@ async function versionsFor(entry, manifest, releases) {
   return Object.entries(published)
     .map(([version, release]) => {
       if (!isRecord(release)) throw new Error(`market/releases.json entry for ${name}@${version} must be an object`)
-      if (release.engines !== manifest.engines.dsh) {
+      // Historical releases remain pinned on npm to the engines range they shipped with;
+      // only verify exact parity when the currently packaged version is already recorded.
+      if (version === manifest.version && release.engines !== manifest.engines.dsh) {
         throw new Error(`market/releases.json engine range for ${name}@${version} does not match the package engines.dsh`)
       }
       return {

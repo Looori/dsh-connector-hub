@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-12",
+  "updatedAt": "2026-12-13",
   "decisions": [
     {
       "id": "ADR-001",
@@ -57,6 +57,13 @@
       "title": "Per-session connector toggles via agent/created, tools.restrict(), and fail-closed tools.guard()",
       "status": "accepted",
       "summary": "Problem: globally enabled connectors inject all MCP tools into every DSH session, bloating context and risking cross-context tool invocation. Decision: persist per-session disabled connector IDs atomically with cross-process advisory file locking and bounded retention (MAX_SESSION_POLICIES=1000) in $DSH_HOME/connector-hub/session-policies.json (preserving connectors.json schemaVersion 1 for full backward compatibility), enforce toggles per live Agent via both atomic-swap agent.ctx.tools.restrict({ deny }) (supporting both 0.2.1/0.2.2 schemas() and 0.2.3+ getAll()/PTC roots) and monotonic agent.ctx.tools.guard() (with synchronous stat-fingerprint cross-process refresh, fs.watch directory reconciliation, and fallback polling), dynamically inherit parent restrictions for subagents (hydrating cold ancestors via sessionPersistence.stat()), seed startup forks that carry header.parentSession (0.2.1-rc.5 forks and side conversations; ordinary forks on >=0.2.2-rc.5 omit parentSession upstream), expose owner-only POST /api/connector-hub/session-connectors and set-session-connector routes, and contribute a race-guarded session-scoped toggle control in conversation.input.left. Security impact: strictly tightens tool visibility/execution per session without altering credential storage or gateway forwarding; session IDs and connector IDs are strictly validated with Object.hasOwn lookups. Verification plan: unit tests across 0.2.1-rc.5 ToolRuntime and 0.2.3+ getAll()/PTC mocks (guard enforcement, cross-process sync, subagent inheritance, cold lineage lookup, atomic restrict error preservation, file lock concurrency), race-guarded React UI tests, full DSH Playwright E2E across two sessions and Host restart, plus independent Red-Team audit."
+    },
+    {
+      "id": "ADR-009",
+      "date": "2026-12-13",
+      "title": "Strategy refresh for DSH 0.3.x inflection point: adopt per-connector on-demand tool loading (Product Critic approved)",
+      "status": "accepted",
+      "summary": "Triggered by upstream @deepseek-ai/dsh@0.3.0-rc.1 (experimental dsh-client-ui-connectors, dsh-mcp-client toolLoading='on-demand' / McpToolLoader, dsh-mcp-resources, strict engines.dsh preflight in dsh-app-boot) and MCP 2026-07-28 / @modelcontextprotocol/client@2.5.0 trends. Evaluated 3 proposals with independent read-only Product Critic (conversation 1afff554): (A) per-connector on-demand tool loading, (B) Wave 2 catalog expansion (Linear, Sentry, Figma, Cloudflare, Feishu), (C) local gateway telemetry timeline. Product Critic vetoed B (duplicates existing H3 items, Figma requires forbidden DCR rather than CIMD, Feishu wraps local CLI, Linear collides with dsh-linear, premature before tiered catalog) and C (duplicates H2 actionable diagnostics while adding disproportionate Tier 2 secret-exposure surface). Approved tightened Proposal A (PRODUCT_CRITIC_VERDICT: APPROVE [A]): expose per-connector toolLoading ('eager' | 'on-demand') on DSH >=0.3.0 with graceful 0.2.x fallback, strip context-budget-allocator bloat, preserve gateway toolPolicy filtering, surface accurate gateway-vs-runtime tool counts, and include publicToolName(id, 'load_tools') in SessionConnectorEnforcer.knownToolNames() for PTC roots — gated behind P1 DSH 0.3.0 compatibility."
     }
   ],
   "lessons": [
@@ -109,6 +116,11 @@
       "id": "LES-010",
       "area": "dsh-compatibility",
       "summary": "Across DSH 0.2.1-rc.5..0.2.3-alpha.3, ToolsService replaced schemas() with getAll() and PTC roots omit binding names from getAll(), while ordinary forks >=0.2.2-rc.5 omit parentSession. Keep dual schemas()/getAll() adapters, acquire new restrict() handles before disposing old ones, guard cross-process JSON stores with advisory file locks + synchronous stat-fingerprint checks in tools.guard(), hydrate cold ancestors via sessionPersistence.stat(), and verify directory-picker-browse overlays on macOS Playwright E2E."
+    },
+    {
+      "id": "LES-011",
+      "area": "dsh-compatibility",
+      "summary": "DSH 0.3.0-rc.1 enforces engines.dsh strictly in dsh-app-boot/dsh-plugin-manager and moved browse/native directoryFlow slot registration into dsh-host-directory-picker-auto/client, breaking E2E overrides that disabled directory-picker. Select browse mode via SSH_CONNECTION without disabling directory-picker, keep historical market/releases.json engine ranges immutable per published version (validate only matching manifest.version in market/build.mjs), and retry transient npm matrix installs on CI."
     }
   ]
 }

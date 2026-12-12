@@ -9,7 +9,7 @@ A community connector hub for [DeepSeek Harness](https://github.com/DeepSeek-AI/
 ## Requirements
 
 - macOS
-- DeepSeek Harness `>=0.2.1-rc.5 <0.3.0`
+- DeepSeek Harness `>=0.2.1-rc.5 <0.4.0`
 
 ## Install
 

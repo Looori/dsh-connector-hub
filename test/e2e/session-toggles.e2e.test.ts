@@ -50,13 +50,6 @@ it('enforces per-session connector toggles across real DSH sessions and Host res
       '- id: workspace-controller',
       '  config:',
       `    documentsDirectory: ${docsDir}`,
-      '- id: directory-picker',
-      '  disabled: true',
-      '- insert:',
-      '    - id: directory-picker-browse',
-      "      name: '@deepseek-ai/dsh-host-directory-picker-browse'",
-      '    - id: ui-directory-picker-browse',
-      "      name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'",
       '',
     ].join('\n'), 'utf8')
 
@@ -67,6 +60,8 @@ it('enforces per-session connector toggles across real DSH sessions and Host res
           ...process.env,
           DSH_HOME: home,
           NO_COLOR: '1',
+          // Force directory-picker-auto to select the in-app browse dialog across DSH 0.2.x and 0.3.x.
+          SSH_CONNECTION: '127.0.0.1 1 127.0.0.1 22',
           NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(keyringRegister).href}`.trim(),
           DSH_CONNECTOR_HUB_E2E_KEYCHAIN_JOURNAL: journal,
           DSH_CONNECTOR_HUB_E2E_KEYCHAIN_STORE: keychainStore,

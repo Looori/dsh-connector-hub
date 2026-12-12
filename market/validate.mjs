@@ -1,6 +1,7 @@
 const MAX_INLINE_ICON_BYTES = 32 * 1024
 const MAX_PUBLISH_TIMESTAMP = 100_000_000_000
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
+const SEMVER_COMPARATOR = /^(?:>=|<=|>|<|=|\^|~)?(?:\d+|[xX*])(?:\.(?:\d+|[xX*])(?:\.(?:\d+|[xX*])(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)?)?$/
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/
 const INLINE_ICON = /^data:(image\/(?:svg\+xml|png|jpeg|webp));base64,(.+)$/
 const HEX_COMMIT = /^[0-9a-f]{40}$/
@@ -115,7 +116,7 @@ function pluginErrors(plugin, path, errors, declarations, options) {
       errors.push(`${at}.publishTimestamp: must be an integer number of Unix seconds in [0, 10^11)`)
     }
     sourceErrors(version.source, `${at}.source`, errors)
-    if (!isRecord(version.engines) || typeof version.engines.dsh !== 'string' || version.engines.dsh.trim() === '') {
+    if (!isRecord(version.engines) || !isValidSemverRange(version.engines.dsh)) {
       errors.push(`${at}.engines.dsh: must be a non-empty SemVer range`)
     }
   })
@@ -270,6 +271,21 @@ function relativePath(value) {
 
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isValidSemverRange(value) {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  if (trimmed === '') return false
+  const branches = trimmed.split(/\s*\|\|\s*/)
+  return branches.every(branch => {
+    if (!branch) return false
+    const tokens = branch.split(/\s+/)
+    if (tokens.length === 3 && tokens[1] === '-') {
+      return SEMVER_COMPARATOR.test(tokens[0]) && SEMVER_COMPARATOR.test(tokens[2])
+    }
+    return tokens.every(token => SEMVER_COMPARATOR.test(token))
+  })
 }
 
 function unique(values) {

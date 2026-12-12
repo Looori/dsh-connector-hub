@@ -36,7 +36,7 @@ describe('plugin market build', () => {
         version,
         publishTimestamp: release.publishTimestamp,
         source: { type: 'npm' },
-        engines: { dsh: manifest.engines.dsh },
+        engines: { dsh: release.engines },
       }))
       .sort((left, right) => right.publishTimestamp - left.publishTimestamp || left.version.localeCompare(right.version)))
   })
@@ -48,10 +48,36 @@ describe('plugin market build', () => {
     expect(index.plugins[0].versions.map(version => version.version)).toEqual(['0.1.0'])
   })
 
+  it('preserves historical release engine ranges after the package widens engines.dsh', async () => {
+    const fixture = await makeFixture()
+    const pkgPath = resolve(fixture.options.repoRoot, 'packages/connector-hub/package.json')
+    const pkg = JSON.parse(await readFile(pkgPath, 'utf8'))
+    pkg.version = '0.3.0'
+    pkg.engines.dsh = '>=0.2.1-rc.5 <0.4.0'
+    await writeFile(pkgPath, JSON.stringify(pkg), 'utf8')
+    await writeFile(fixture.releases, JSON.stringify({
+      'dsh-connector-hub': {
+        '0.1.0': { publishTimestamp: 1, engines: '>=0.2.1-rc.5 <0.3.0' },
+        '0.3.0': { publishTimestamp: 2, engines: '>=0.2.1-rc.5 <0.4.0' },
+      },
+    }), 'utf8')
+    const { index } = await buildMarketIndex(fixture.options)
+    expect(index.plugins[0].versions.map(v => [v.version, v.engines.dsh])).toEqual([
+      ['0.3.0', '>=0.2.1-rc.5 <0.4.0'],
+      ['0.1.0', '>=0.2.1-rc.5 <0.3.0'],
+    ])
+  })
+
   it('refuses a release whose engine range drifted from the package', async () => {
     const fixture = await makeFixture()
     await writeFile(fixture.releases, JSON.stringify({ 'dsh-connector-hub': { '0.2.0': { publishTimestamp: 1, engines: '>=0.2.0 <0.3.0' } } }), 'utf8')
     await expect(buildMarketIndex(fixture.options)).rejects.toThrow('does not match the package engines.dsh')
+  })
+
+  it('rejects historical release entries whose engines.dsh is not a valid SemVer range', async () => {
+    const fixture = await makeFixture()
+    await writeFile(fixture.releases, JSON.stringify({ 'dsh-connector-hub': { '0.1.0': { publishTimestamp: 1, engines: 'not a semver range' } } }), 'utf8')
+    await expect(buildMarketIndex(fixture.options)).rejects.toThrow('must be a non-empty SemVer range')
   })
 
   it('rejects an icon that is missing from the market directory', async () => {

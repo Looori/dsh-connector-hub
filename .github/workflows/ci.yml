@@ -23,9 +23,12 @@ jobs:
       - run: corepack enable
       - run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
       - name: Run machine-enforced constitution check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            node scripts/autonomy/constitution-check.mjs --base "origin/${{ github.base_ref }}"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            node scripts/autonomy/constitution-check.mjs --base "origin/$BASE_REF"
           else
             node scripts/autonomy/constitution-check.mjs
           fi
@@ -55,7 +58,16 @@ jobs:
       - run: pnpm exec playwright install chromium
       - name: Install DSH matrix version
         run: |
-          npm install --prefix "$RUNNER_TEMP/dsh-matrix" "@deepseek-ai/dsh@${{ matrix.dsh }}" --registry=https://registry.npmjs.org
+          for attempt in 1 2 3; do
+            rm -rf "$RUNNER_TEMP/dsh-matrix"
+            if npm install --prefix "$RUNNER_TEMP/dsh-matrix" "@deepseek-ai/dsh@${{ matrix.dsh }}" --registry=https://registry.npmjs.org --no-audit --no-fund; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 5
+          done
           echo "DSH_BIN=$RUNNER_TEMP/dsh-matrix/node_modules/@deepseek-ai/dsh/lib/bin.js" >> "$GITHUB_ENV"
       - run: pnpm test
       - run: pnpm typecheck

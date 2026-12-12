@@ -1,7 +1,8 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { writeFileSync } from 'node:fs'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Context } from '../packages/connector-hub/node_modules/@deepseek-ai/cordis'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -389,5 +390,280 @@ describe('SessionConnectorEnforcer with real DSH ToolRuntime (0.2.1-rc.5)', () =
     })
     const disk = await sessionStore.read()
     expect(disk.sessions['live-parent']?.disabledConnectors).toEqual(['alpha'])
+  })
+})
+
+const dshBinEnv = process.env.DSH_BIN?.trim()
+const nextDshRequire = dshBinEnv
+  ? createRequire(resolve(dirname(dshBinEnv), '../package.json'))
+  : null
+
+function tryResolveNextDsh(id: string): string | null {
+  if (!nextDshRequire) return null
+  try {
+    return nextDshRequire.resolve(id)
+  } catch {
+    return null
+  }
+}
+
+const nextDshPaths = {
+  cordis: tryResolveNextDsh('@deepseek-ai/cordis'),
+  appBoot: tryResolveNextDsh('@deepseek-ai/dsh-app-boot'),
+  scope: tryResolveNextDsh('@deepseek-ai/dsh-scope'),
+  tools: tryResolveNextDsh('@deepseek-ai/dsh-tools'),
+  nativeRegistry: tryResolveNextDsh('@deepseek-ai/dsh-tool-registry-native'),
+}
+
+const hasNextDsh = Boolean(
+  nextDshPaths.cordis &&
+    nextDshPaths.appBoot &&
+    nextDshPaths.scope &&
+    nextDshPaths.tools &&
+    nextDshPaths.nativeRegistry,
+)
+
+function unwrapDefault<T>(mod: unknown): T {
+  let cur: unknown = mod
+  for (let i = 0; i < 3; i += 1) {
+    if (cur && typeof cur === 'object' && 'default' in cur && (cur as { default?: unknown }).default !== undefined) {
+      const inner = (cur as { default: unknown }).default
+      if (inner === cur) break
+      cur = inner
+    }
+  }
+  return cur as T
+}
+
+describe.skipIf(!hasNextDsh)('real DSH 0.3.x compatibility & ToolsService integration', () => {
+  const dirs: string[] = []
+  const cleanups: Array<() => Promise<void> | void> = []
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()?.()
+    }
+    while (dirs.length > 0) {
+      const dir = dirs.pop()!
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('passes @deepseek-ai/dsh-app-boot evaluatePluginCompatibility for DSH 0.3.0-rc.1 and 0.3.0', async () => {
+    const appBootMod = await import(pathToFileURL(nextDshPaths.appBoot!).href)
+    const evaluatePluginCompatibility = (
+      appBootMod.evaluatePluginCompatibility ??
+      (appBootMod.default as { evaluatePluginCompatibility?: unknown } | undefined)?.evaluatePluginCompatibility
+    ) as (
+      manifest: Record<string, unknown>,
+      exemptions?: Record<string, unknown>,
+      runtimeVersion?: string,
+    ) => unknown
+    const getDshRuntimeVersion = (
+      appBootMod.getDshRuntimeVersion ??
+      (appBootMod.default as { getDshRuntimeVersion?: unknown } | undefined)?.getDshRuntimeVersion
+    ) as () => string
+
+    const manifestRaw = await readFile(
+      new URL('../packages/connector-hub/package.json', import.meta.url),
+      'utf8',
+    )
+    const manifest = JSON.parse(manifestRaw) as Record<string, unknown>
+
+    const runtimeVersion = getDshRuntimeVersion()
+    expect(runtimeVersion.startsWith('0.3.')).toBe(true)
+    expect(evaluatePluginCompatibility(manifest, undefined, runtimeVersion)).toBeUndefined()
+    expect(evaluatePluginCompatibility(manifest, undefined, '0.3.0')).toBeUndefined()
+    expect(evaluatePluginCompatibility(manifest, undefined, '0.2.1-rc.5')).toBeUndefined()
+    expect(evaluatePluginCompatibility(manifest, undefined, '0.4.0')).toBeDefined()
+  })
+
+  it('enforces session connector policies on real DSH 0.3.x ToolsService + NativeToolRegistry', async () => {
+    const cordisMod = await import(pathToFileURL(nextDshPaths.cordis!).href)
+    const NextContext = (
+      cordisMod.Context ?? (cordisMod.default as { Context?: unknown } | undefined)?.Context
+    ) as new () => Context & {
+      start: () => Promise<void>
+      stop: () => Promise<void>
+      tools?: {
+        getAll: (scope: unknown) => Promise<Array<{ name: string }>>
+        execute: (input: {
+          calls: Array<{ id: string; name: string; arguments: string }>
+          agent: SessionAgentLike
+          signal?: AbortSignal
+        }) => Promise<{ results: Array<{ callId: string; result: { isError?: boolean; content?: unknown } }> }>
+        setRoot: (registry: unknown) => void
+        register: (tool: unknown) => () => void
+      }
+    }
+
+    const scopeMod = await import(pathToFileURL(nextDshPaths.scope!).href)
+    const createScope = (
+      scopeMod.createScope ?? (scopeMod.default as { createScope?: unknown } | undefined)?.createScope
+    ) as (ctx: Context, key: object, options?: Record<string, unknown>) => {
+      ctx: Context
+      dispose: () => Promise<void>
+    }
+
+    const toolsMod = await import(pathToFileURL(nextDshPaths.tools!).href)
+    const ToolsService = unwrapDefault<new (ctx: Context) => unknown>(toolsMod)
+    const defineTool = (
+      toolsMod.defineTool ?? (toolsMod.default as { defineTool?: unknown } | undefined)?.defineTool
+    ) as (def: Record<string, unknown>) => unknown
+
+    const nativeMod = await import(pathToFileURL(nextDshPaths.nativeRegistry!).href)
+    const NativeToolRegistry = (
+      nativeMod.NativeToolRegistry ??
+      (nativeMod.default as { NativeToolRegistry?: unknown } | undefined)?.NativeToolRegistry ??
+      unwrapDefault(nativeMod)
+    ) as new () => unknown
+
+    const dataDir = await mkdtemp(join(tmpdir(), 'dsh-ch-next-'))
+    dirs.push(dataDir)
+    const sessionStore = new SessionPolicyStore(dataDir)
+    await sessionStore.setConnectorEnabled('session-next', 'alpha', false)
+
+    const root = new NextContext() as Context & {
+      tools?: {
+        getAll: (scope?: unknown) => Array<{ name: string }>
+        execute: (input: {
+          calls: Array<{ id: string; name: string; arguments: string }>
+          agent: unknown
+          signal: AbortSignal
+        }) => Promise<{ results: Array<{ callId: string; result: { isError?: boolean; content?: unknown } }> }>
+        setRoot: (registry: unknown) => () => void
+        register: (tool: unknown) => () => void
+      }
+    }
+    const systemPromptRegistrations: Array<() => unknown> = []
+    root.provide('systemPrompt', {
+      tools: (cb: () => unknown) => {
+        systemPromptRegistrations.push(cb)
+        return () => {}
+      },
+      section: () => () => {},
+      getSectionOrder: () => 0,
+    })
+
+    const toolsFiber = await (root.plugin as (p: unknown) => Promise<{ dispose: () => Promise<void> }>)(
+      ToolsService,
+    )
+    cleanups.push(async () => {
+      await toolsFiber.dispose()
+    })
+
+    let loopCtx: Context | undefined
+    const loopInjectFiber = await (
+      root.inject as (deps: string[], cb: (ctx: Context) => void) => Promise<{ dispose: () => Promise<void> }>
+    )(['tools'], (ctx) => {
+      loopCtx = ctx
+    })
+    cleanups.push(async () => {
+      await loopInjectFiber.dispose()
+    })
+
+    const enforcer = new SessionConnectorEnforcer(root, sessionStore, { pollIntervalMs: 0 })
+    enforcer.install()
+    cleanups.push(() => enforcer.dispose())
+
+    const agent = {
+      id: 'session-next',
+      ctx: {},
+    } as unknown as SessionAgentLike
+    const agentScope = createScope(loopCtx!, agent)
+    cleanups.push(() => agentScope.dispose())
+    ;(agent as { ctx: unknown }).ctx = agentScope.ctx
+
+    await enforcer.onAgentCreated(agent, 'startup')
+
+    // Pre-root check: ToolsService.getAll throws TOOL_REGISTRY_UNAVAILABLE before NativeToolRegistry is set,
+    // and SessionConnectorEnforcer handles it safely without crashing.
+    let preRootError: unknown
+    try {
+      root.tools!.getAll(agent)
+    } catch (err) {
+      preRootError = err
+    }
+    expect(preRootError).toMatchObject({ code: 'TOOL_REGISTRY_UNAVAILABLE' })
+    expect(enforcer.liveSessionTools('session-next')).toBeNull()
+
+    // Initialize real NativeToolRegistry as root and register MCP + local tools
+    const unsetRoot = root.tools!.setRoot(new NativeToolRegistry())
+    cleanups.push(() => unsetRoot())
+    const invocations: string[] = []
+    const makeTool = (name: string) =>
+      defineTool({
+        name,
+        description: `test tool ${name}`,
+        parameters: {},
+        output: {
+          schema: { type: 'string' },
+          render: (_args: unknown, value: unknown) => [{ type: 'text', text: String(value) }],
+        },
+        execute: async () => {
+          invocations.push(name)
+          return `ran:${name}`
+        },
+      })
+    root.tools!.register(makeTool('mcp__alpha__ping'))
+    root.tools!.register(makeTool('mcp__beta__ping'))
+    root.tools!.register(makeTool('local_echo'))
+
+    const visible = root.tools!.getAll(agent)
+    expect(visible.map((t) => t.name).sort()).toEqual(['local_echo', 'mcp__beta__ping'])
+    expect(enforcer.liveSessionTools('session-next')).toEqual(['mcp__beta__ping'])
+
+    const batch = await root.tools!.execute({
+      calls: [
+        { id: 'call-alpha', name: 'mcp__alpha__ping', arguments: '{}' },
+        { id: 'call-beta', name: 'mcp__beta__ping', arguments: '{}' },
+      ],
+      agent,
+      signal: new AbortController().signal,
+    })
+    const alphaRes = batch.results.find((r) => r.callId === 'call-alpha')
+    const betaRes = batch.results.find((r) => r.callId === 'call-beta')
+    expect(alphaRes?.result.isError).toBe(true)
+    expect((alphaRes?.result as { error?: { message?: string } })?.error?.message).toBe(
+      'Connector "alpha" is disabled for this session',
+    )
+    expect(betaRes?.result.isError).toBeFalsy()
+    expect(JSON.stringify(betaRes?.result)).toContain('ran:mcp__beta__ping')
+    expect(invocations).toEqual(['mcp__beta__ping'])
+
+    // Simulate a sibling Host process disabling 'beta' directly on disk and immediately invoking
+    // the still-visible tool before restrict() converges: real 0.3.x tools.guard() must deny it synchronously.
+    writeFileSync(
+      sessionStore.filePath,
+      `${JSON.stringify(
+        {
+          schemaVersion: 1,
+          sessions: {
+            'session-next': {
+              disabledConnectors: ['alpha', 'beta'],
+              updatedAt: new Date().toISOString(),
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    )
+    const guardedBatch = await root.tools!.execute({
+      calls: [{ id: 'call-beta-guarded', name: 'mcp__beta__ping', arguments: '{}' }],
+      agent,
+      signal: new AbortController().signal,
+    })
+    const betaGuarded = guardedBatch.results.find((r) => r.callId === 'call-beta-guarded')
+    expect(betaGuarded?.result.isError).toBe(true)
+    expect((betaGuarded?.result as { error?: { message?: string } })?.error?.message).toBe(
+      'Connector "beta" is disabled for this session',
+    )
+    expect(invocations).toEqual(['mcp__beta__ping'])
+
+    await enforcer.reconcileDiskPolicies()
+    expect(root.tools!.getAll(agent).map((t) => t.name)).toEqual(['local_echo'])
+    expect(enforcer.liveSessionTools('session-next')).toEqual([])
   })
 })

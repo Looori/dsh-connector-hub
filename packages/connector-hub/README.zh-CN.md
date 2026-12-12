@@ -9,7 +9,7 @@ DeepSeek Harness（DSH）的社区连接器插件。你可以在「连接器」�
 ## 安装要求
 
 - macOS
-- DeepSeek Harness `>=0.2.1-rc.5 <0.3.0`
+- DeepSeek Harness `>=0.2.1-rc.5 <0.4.0`
 
 ## 安装与使用
 

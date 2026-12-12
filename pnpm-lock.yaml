@@ -30,10 +30,10 @@ importers:
   packages/connector-hub:
     dependencies:
       '@deepseek-ai/dsh-home-paths':
-        specifier: '>=0.2.1-rc.5 <0.3.0'
+        specifier: '>=0.2.1-rc.5 <0.4.0'
         version: 0.2.1-rc.5(@deepseek-ai/cordis@4.0.5)
       '@deepseek-ai/dsh-mcp-client':
-        specifier: '>=0.2.1-rc.5 <0.3.0'
+        specifier: '>=0.2.1-rc.5 <0.4.0'
         version: 0.2.1-rc.5(d49be85073054c01cf9091d0d97d959c)
       '@modelcontextprotocol/client':
         specifier: 2.2.0

@@ -22,15 +22,15 @@ describe('connector hub package metadata', () => {
     expect(pkg.dsh.client.platform).toBe('web')
   })
 
-  it('targets the verified rc.5 compatibility range', () => {
-    expect(pkg.engines.dsh).toBe('>=0.2.1-rc.5 <0.3.0')
+  it('targets the verified 0.2.1-rc.5 through 0.3.x compatibility range', () => {
+    expect(pkg.engines.dsh).toBe('>=0.2.1-rc.5 <0.4.0')
     expect(pkg.devDependencies['@deepseek-ai/dsh']).toBe('0.2.1-rc.5')
     expect(pkg.devDependencies['@deepseek-ai/cordis']).toBe('4.0.5')
   })
 
   it('keeps DSH runtime modules as optional peers', () => {
     for (const name of ['@deepseek-ai/dsh-home-paths', '@deepseek-ai/dsh-mcp-client']) {
-      expect(pkg.peerDependencies[name]).toBe('>=0.2.1-rc.5 <0.3.0')
+      expect(pkg.peerDependencies[name]).toBe('>=0.2.1-rc.5 <0.4.0')
       expect(pkg.peerDependenciesMeta[name].optional).toBe(true)
     }
     expect(pkg.dependencies['@modelcontextprotocol/client']).toBe('2.2.0')

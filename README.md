@@ -18,7 +18,7 @@ DeepSeek Harness（DSH）的社区连接器插件：在 Plugins 页的「连接�
 要求：
 
 - macOS；
-- DeepSeek Harness `>=0.2.1-rc.5 <0.3.0`。
+- DeepSeek Harness `>=0.2.1-rc.5 <0.4.0`。
 
 在 DSH 的 Plugins 页安装 `dsh-connector-hub`，然后打开「连接器」tab，在「发现」页选择服务并完成授权或填写 API Key。
 
