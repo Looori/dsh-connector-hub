@@ -210,6 +210,70 @@ export async function waitForInstallPackument(packageName, version, options = {}
 }
 
 /**
+ * Verify whether an exact target version is already live on npm@latest with
+ * identical packument shasum and SRI integrity, enabling idempotent resume.
+ */
+export async function checkPublishedTarballMatch({
+  packageName,
+  version,
+  localShasum,
+  localIntegrity,
+  registry,
+  fetchImpl = globalThis.fetch,
+}) {
+  const normalizedRegistry = normalizeRegistryUrl(registry)
+  const encoded = encodePackageName(packageName)
+  const cleanVersion = String(version ?? '').trim()
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(cleanVersion)) {
+    throw new Error(`Invalid target version: ${version}`)
+  }
+  if (!localShasum || !localIntegrity) {
+    throw new Error('localShasum and localIntegrity are required')
+  }
+
+  const res = await fetchWithTimeout(fetchImpl, `${normalizedRegistry}/${encoded}?t=${Date.now()}`, {
+    headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+  })
+  if (res.status === 404) {
+    return { alreadyPublished: false }
+  }
+  if (!res.ok) {
+    throw new Error(`Failed to query registry for ${packageName}: HTTP ${res.status}`)
+  }
+
+  const doc = await res.json()
+  const versions = doc?.versions && typeof doc.versions === 'object' ? doc.versions : null
+  const versionDoc = versions && Object.hasOwn(versions, cleanVersion) ? versions[cleanVersion] : null
+  if (!versionDoc) {
+    return { alreadyPublished: false }
+  }
+
+  const distTags = doc?.['dist-tags'] && typeof doc['dist-tags'] === 'object' ? doc['dist-tags'] : null
+  const currentLatest = distTags && Object.hasOwn(distTags, 'latest') ? distTags.latest : null
+  if (currentLatest !== cleanVersion) {
+    throw new Error(
+      `${packageName}@${cleanVersion} already exists on npm but dist-tags.latest is "${currentLatest ?? 'none'}"`,
+    )
+  }
+
+  const remoteShasum = versionDoc?.dist?.shasum
+  const remoteIntegrity = versionDoc?.dist?.integrity
+  if (remoteShasum !== localShasum || remoteIntegrity !== localIntegrity) {
+    throw new Error(
+      `${packageName}@${cleanVersion} is already published on npm with different checksum/integrity (${remoteShasum} !== ${localShasum})`,
+    )
+  }
+
+  return {
+    alreadyPublished: true,
+    packageName,
+    version: cleanVersion,
+    shasum: remoteShasum,
+    integrity: remoteIntegrity,
+  }
+}
+
+/**
  * Record an officially published version into market/releases.json atomically.
  */
 export async function recordMarketRelease(releasesPath, { packageName, version, publishTimestamp, enginesDsh }) {
@@ -304,8 +368,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       delayMs: flag('--delay') ? Number(flag('--delay')) : 10_000,
     })
     console.log(`Verified ${res.url} (sha256=${res.sha256}, attempts=${res.attempts})`)
+  } else if (cmd === 'check-published') {
+    const packRaw = JSON.parse(await readFile(resolve(flag('--pack-json')), 'utf8'))
+    const packEntry = Array.isArray(packRaw) ? packRaw[0] : packRaw
+    const match = await checkPublishedTarballMatch({
+      packageName: flag('--package') ?? 'dsh-connector-hub',
+      version: flag('--version'),
+      localShasum: packEntry?.shasum,
+      localIntegrity: packEntry?.integrity,
+      registry: flag('--registry'),
+    })
+    console.log(JSON.stringify(match))
   } else {
-    console.error('Usage: release-helpers.mjs <canary-version|registry-meta|record-release|verify-live> ...')
+    console.error('Usage: release-helpers.mjs <canary-version|registry-meta|check-published|record-release|verify-live> ...')
     process.exitCode = 1
   }
 }

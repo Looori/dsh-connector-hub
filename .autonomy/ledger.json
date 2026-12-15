@@ -138,6 +138,11 @@
       "id": "LES-013",
       "area": "ci-and-release-infra",
       "summary": "GitHub Actions macos-latest runner pools frequently saturate and forcibly cancel queued jobs after ~15 minutes before Step 1 starts (observed in Autonomy Sentinel #49594784524 and concurrent CI + Release runs on 35bee00). Because dsh-connector-hub ships platform-independent ESM/browser bundles and all automated E2E suites use keyring-register.mjs plus Playwright Chromium fallback, run CI DSH Matrix, OIDC Release Train, and Daily DSH next Regression Smoke on ubuntu-latest with playwright install --with-deps chromium, keeping macOS verification in the local pre-release test matrix."
+    },
+    {
+      "id": "LES-014",
+      "area": "release",
+      "summary": "Stage A canary clean-room verification warms Cloudflare's abbreviated corgi endpoint (cache-control: public, max-age=300) for ~300s right before Stage B publishes latest; if npm install hits a stale edge POP for >90s, runNpmInstallWithRetry exhausted before Cloudflare's 300s TTL expired, and npm dist-tag add under set -e aborted rollback before entering cooldown/opening an incident issue because npm OIDC requires opt-in dist-tag permission + npm >= 11.21. Expand runNpmInstallWithRetry's default retry budget to 18x20s (>300s TTL), guard npm dist-tag add with set +e so cooldown/incident reporting always execute, and support idempotent Stage B verification & GitHub Release creation when npm@latest already hosts the bit-identical tarball."
     }
   ]
 }

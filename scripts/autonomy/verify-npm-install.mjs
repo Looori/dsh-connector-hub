@@ -84,8 +84,8 @@ export async function runNpmInstallWithRetry(args, options) {
     cacheDir,
     projectDir,
     resetProjectDir = false,
-    maxAttempts = 6,
-    delayMs = 15_000,
+    maxAttempts = 18,
+    delayMs = 20_000,
     execNpm = defaultExecNpm,
     sleepFn = ms => new Promise(resolvePromise => setTimeout(resolvePromise, ms)),
   } = options
@@ -180,8 +180,8 @@ export async function verifyCleanNpmInstall(packageName, version, options = {}) 
         cacheDir,
         projectDir,
         resetProjectDir: true,
-        maxAttempts: options.installAttempts ?? 6,
-        delayMs: options.installDelayMs ?? 15_000,
+        maxAttempts: options.installAttempts ?? 18,
+        delayMs: options.installDelayMs ?? 20_000,
         execNpm: options.execNpm,
       },
     )

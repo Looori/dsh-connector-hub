@@ -175,8 +175,13 @@ jobs:
             fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n");
           ' "$TARGET"
           pnpm build
-          npm pack ./packages/connector-hub --dry-run
-          npm publish ./packages/connector-hub --tag latest --access public --provenance --registry=https://registry.npmjs.org
+          npm pack ./packages/connector-hub --dry-run --json > "$RUNNER_TEMP/pack.json"
+          PUBLISHED_MATCH=$(node scripts/autonomy/release-helpers.mjs check-published --package dsh-connector-hub --version "$TARGET" --pack-json "$RUNNER_TEMP/pack.json" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); console.log(d.alreadyPublished ? "true" : "false")')
+          if [ "$PUBLISHED_MATCH" = "true" ]; then
+            echo "dsh-connector-hub@${TARGET} is already published on npm@latest with matching shasum & integrity; resuming verification & downstream sync."
+          else
+            npm publish ./packages/connector-hub --tag latest --access public --provenance --registry=https://registry.npmjs.org
+          fi
 
           set +e
           node scripts/autonomy/release-helpers.mjs registry-meta --package dsh-connector-hub --version "$TARGET" > "$RUNNER_TEMP/release-meta.json"
@@ -190,8 +195,12 @@ jobs:
           set -e
 
           if [ "$VERIFY_RC" -ne 0 ]; then
-            echo "::error::Post-publish verification failed for dsh-connector-hub@${TARGET}. Rolling back latest to ${PREV}!"
+            echo "::error::Post-publish verification failed for dsh-connector-hub@${TARGET}. Attempting rollback of latest to ${PREV}..."
+            set +e
             npm dist-tag add "dsh-connector-hub@${PREV}" latest --registry=https://registry.npmjs.org
+            ROLLBACK_TAG_RC=$?
+            set -e
+            export ROLLBACK_TAG_RC
             git checkout -- packages/connector-hub/package.json
             node --input-type=module <<'EOF'
           import { readFileSync, writeFileSync } from 'node:fs'
@@ -211,6 +220,10 @@ jobs:
             git commit -m "Autonomy: enter cooldown after automatic rollback of ${TARGET}"
             git push origin main
             node --input-type=module <<'EOF'
+          const rollbackTagRc = Number(process.env.ROLLBACK_TAG_RC ?? 1)
+          const rollbackSummary = rollbackTagRc === 0
+            ? `Automatically reverted npm \`latest\` dist-tag to \`${process.env.PREV}\` and placed autonomy state into \`cooldown\`.`
+            : `Attempted to revert npm \`latest\` dist-tag to \`${process.env.PREV}\` (exit ${rollbackTagRc}; OIDC \`dist-tag\` requires opt-in permission on npmjs.com + npm >= 11.21) and placed autonomy state into \`cooldown\`.`
           const res = await fetch('https://api.github.com/repos/Looori/dsh-connector-hub/issues', {
             method: 'POST',
             headers: {
@@ -220,7 +233,7 @@ jobs:
             },
             body: JSON.stringify({
               title: `[Autonomy Incident] Automatic rollback of dsh-connector-hub@${process.env.TARGET}`,
-              body: `Post-publish clean-room verification failed for \`${process.env.TARGET}\`. Automatically reverted npm \`latest\` dist-tag to \`${process.env.PREV}\` and placed autonomy state into \`cooldown\`.\n\nWorkflow run: https://github.com/Looori/dsh-connector-hub/actions/runs/${process.env.GITHUB_RUN_ID}`,
+              body: `Post-publish clean-room verification failed for \`${process.env.TARGET}\`. ${rollbackSummary}\n\nWorkflow run: https://github.com/Looori/dsh-connector-hub/actions/runs/${process.env.GITHUB_RUN_ID}`,
               labels: ['autonomy:incident'],
             }),
           })
@@ -317,24 +330,34 @@ jobs:
             `- npm: \`dsh-connector-hub@${version}\` (OIDC Trusted Publishing with provenance)`,
             `- Cockpit: https://looori.github.io/dsh-connector-hub/`,
           ].join('\n')
-          const res = await fetch('https://api.github.com/repos/Looori/dsh-connector-hub/releases', {
-            method: 'POST',
+          const existing = await fetch(`https://api.github.com/repos/Looori/dsh-connector-hub/releases/tags/v${version}`, {
             headers: {
               Authorization: `Bearer ${process.env.GH_TOKEN}`,
               Accept: 'application/vnd.github+json',
-              'Content-Type': 'application/json',
             },
-            body: JSON.stringify({
-              tag_name: `v${version}`,
-              target_commitish: 'main',
-              name: `v${version}`,
-              body,
-              draft: false,
-              prerelease: false,
-            }),
           })
-          if (!res.ok) throw new Error(`Failed to create GitHub Release: HTTP ${res.status}`)
-          console.log(`Created GitHub Release v${version}`)
+          if (existing.status === 200) {
+            console.log(`GitHub Release v${version} already exists.`)
+          } else {
+            const res = await fetch('https://api.github.com/repos/Looori/dsh-connector-hub/releases', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${process.env.GH_TOKEN}`,
+                Accept: 'application/vnd.github+json',
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                tag_name: `v${version}`,
+                target_commitish: 'main',
+                name: `v${version}`,
+                body,
+                draft: false,
+                prerelease: false,
+              }),
+            })
+            if (!res.ok) throw new Error(`Failed to create GitHub Release: HTTP ${res.status}`)
+            console.log(`Created GitHub Release v${version}`)
+          }
           EOF
 
       - name: Reset canary release intent if triggered by push

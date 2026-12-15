@@ -11,6 +11,7 @@ import { probeUpstream, satisfiesUpperMinor } from '../scripts/autonomy/probe-up
 import {
   assertSafeTarballUrl,
   bumpSemver,
+  checkPublishedTarballMatch,
   computeCanaryVersion,
   encodePackageName,
   fetchRegistryReleaseMeta,
@@ -531,5 +532,47 @@ describe('autonomy release helpers', () => {
       expect(workflow).toContain('runs-on: ubuntu-latest')
       expect(workflow).toContain('playwright install --with-deps chromium')
     }
+  })
+
+  it('covers Cloudflare 300s corgi TTL, verifies bit-identical npm resume, and keeps rollback incident path non-fatal (LES-014)', async () => {
+    const unpublished = await checkPublishedTarballMatch({
+      packageName: 'dsh-connector-hub',
+      version: '0.6.0',
+      localShasum: 'abc123',
+      localIntegrity: 'sha512-xyz',
+      fetchImpl: async () => new Response(JSON.stringify({ versions: {}, 'dist-tags': { latest: '0.5.1' } }), { status: 200 }),
+    })
+    expect(unpublished).toEqual({ alreadyPublished: false })
+
+    const matched = await checkPublishedTarballMatch({
+      packageName: 'dsh-connector-hub',
+      version: '0.6.0',
+      localShasum: 'abc123',
+      localIntegrity: 'sha512-xyz',
+      fetchImpl: async () => new Response(JSON.stringify({
+        'dist-tags': { latest: '0.6.0' },
+        versions: { '0.6.0': { dist: { shasum: 'abc123', integrity: 'sha512-xyz' } } },
+      }), { status: 200 }),
+    })
+    expect(matched).toMatchObject({ alreadyPublished: true, version: '0.6.0', shasum: 'abc123' })
+
+    await expect(checkPublishedTarballMatch({
+      packageName: 'dsh-connector-hub',
+      version: '0.6.0',
+      localShasum: 'abc123',
+      localIntegrity: 'sha512-xyz',
+      fetchImpl: async () => new Response(JSON.stringify({
+        'dist-tags': { latest: '0.6.0' },
+        versions: { '0.6.0': { dist: { shasum: 'tampered', integrity: 'sha512-xyz' } } },
+      }), { status: 200 }),
+    })).rejects.toThrow(/different checksum/)
+
+    const verifyScript = await readFile(resolve(repoRoot, 'scripts/autonomy/verify-npm-install.mjs'), 'utf8')
+    expect(verifyScript).toMatch(/maxAttempts\s*=\s*18/)
+    expect(verifyScript).toMatch(/delayMs\s*=\s*20_000/)
+
+    const releaseWorkflow = await readFile(resolve(repoRoot, '.github/workflows/release.yml'), 'utf8')
+    expect(releaseWorkflow).toContain('check-published')
+    expect(releaseWorkflow).toContain('ROLLBACK_TAG_RC=$?')
   })
 })
