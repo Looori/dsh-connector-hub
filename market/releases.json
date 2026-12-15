@@ -27,6 +27,10 @@
     "0.5.1": {
       "publishTimestamp": 1797113133,
       "engines": ">=0.2.1-rc.5 <0.4.0"
+    },
+    "0.6.0": {
+      "publishTimestamp": 1797373630,
+      "engines": ">=0.2.1-rc.5 <0.4.0"
     }
   }
 }
