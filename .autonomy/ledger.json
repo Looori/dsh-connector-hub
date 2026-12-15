@@ -133,6 +133,11 @@
       "id": "LES-012",
       "area": "dsh-compatibility",
       "summary": "In DSH 0.3.x, McpToolLoader registers mcp__<id>__load_tools globally (leaving only 1 root-registered tool regardless of upstream tool count) and registers loaded tools inside createScope(mcpClientCtx, agent), which shares the agent's own ToolLayer where ToolsService.restrict() only filters inherited layers. Always include publicToolName(id, 'load_tools') in Host knownToolNames() so restrict() hides load_tools and its prompt catalog on both Native and PTC roots, pair with fail-closed tools.guard() to block mid-session disabled tools already loaded into own scope, distinguish runtimeToolCount from gatewayToolCount (excluding shadowed upstream load_tools), and probe mcpClient.Config dynamically for 0.2.x eager fallback."
+    },
+    {
+      "id": "LES-013",
+      "area": "ci-and-release-infra",
+      "summary": "GitHub Actions macos-latest runner pools frequently saturate and forcibly cancel queued jobs after ~15 minutes before Step 1 starts (observed in Autonomy Sentinel #49594784524 and concurrent CI + Release runs on 35bee00). Because dsh-connector-hub ships platform-independent ESM/browser bundles and all automated E2E suites use keyring-register.mjs plus Playwright Chromium fallback, run CI DSH Matrix, OIDC Release Train, and Daily DSH next Regression Smoke on ubuntu-latest with playwright install --with-deps chromium, keeping macOS verification in the local pre-release test matrix."
     }
   ]
 }

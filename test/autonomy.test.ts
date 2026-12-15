@@ -523,4 +523,13 @@ describe('autonomy release helpers', () => {
     })).rejects.toThrow(/EINTEGRITY/)
     expect(permanentCalls).toBe(1)
   })
+
+  it('keeps blocking GitHub Actions E2E/release jobs on ubuntu-latest with Playwright deps (LES-013)', async () => {
+    for (const file of ['.github/workflows/ci.yml', '.github/workflows/release.yml', '.github/workflows/autonomy-sentinel.yml']) {
+      const workflow = await readFile(resolve(repoRoot, file), 'utf8')
+      expect(workflow).not.toMatch(/runs-on:\s*macos-latest\b/)
+      expect(workflow).toContain('runs-on: ubuntu-latest')
+      expect(workflow).toContain('playwright install --with-deps chromium')
+    }
+  })
 })

@@ -43,7 +43,7 @@ jobs:
   test:
     name: DSH Matrix (${{ matrix.dsh }})
     needs: constitution
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -55,7 +55,7 @@ jobs:
           node-version: 24
       - run: corepack enable
       - run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
-      - run: pnpm exec playwright install chromium
+      - run: pnpm exec playwright install --with-deps chromium
       - name: Install DSH matrix version
         run: |
           for attempt in 1 2 3; do

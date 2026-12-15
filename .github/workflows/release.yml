@@ -37,7 +37,7 @@ jobs:
   publish:
     name: Autonomous OIDC Release Train
     if: vars.AUTONOMY_MODE != 'paused'
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     environment: npm
     steps:
       - name: Mint cross-repo GitHub App token
@@ -130,7 +130,7 @@ jobs:
         run: |
           corepack enable
           pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
-          pnpm exec playwright install chromium
+          pnpm exec playwright install --with-deps chromium
           pnpm run autonomy:constitution
           pnpm test
           pnpm typecheck

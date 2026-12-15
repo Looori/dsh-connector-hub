@@ -243,7 +243,7 @@ jobs:
   upstream-next-smoke:
     name: Daily DSH next Regression Smoke
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -251,7 +251,7 @@ jobs:
           node-version: 24
       - run: corepack enable
       - run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
-      - run: pnpm exec playwright install chromium
+      - run: pnpm exec playwright install --with-deps chromium
       - name: Install @deepseek-ai/dsh@next
         run: |
           for attempt in 1 2 3; do
