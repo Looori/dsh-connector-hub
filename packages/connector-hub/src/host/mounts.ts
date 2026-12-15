@@ -1,6 +1,11 @@
 import type { Context, Fiber } from '@deepseek-ai/cordis'
 import * as defaultMcpClient from '@deepseek-ai/dsh-mcp-client'
-import { getStoredConnector, type StoredConnector } from '../shared/config'
+import {
+  getStoredConnector,
+  normalizeToolLoading,
+  type StoredConnector,
+  type ToolLoadingMode,
+} from '../shared/config'
 import { normalizeToolPolicy } from '../shared/tool-policy'
 import {
   deriveConnectorStatus,
@@ -52,10 +57,44 @@ export interface ConnectorMountSnapshot {
   tools: string[]
   error: string | null
   errorCode: ConnectorMountErrorCode | null
+  toolLoading: ToolLoadingMode
+  effectiveToolLoading: ToolLoadingMode
+  onDemandSupported: boolean
+}
+
+/** Detect whether the runtime @deepseek-ai/dsh-mcp-client supports `toolLoading: 'on-demand'` (>=0.3.0 / 0.2.3+). */
+export function supportsOnDemandToolLoading(mcpClient: unknown): boolean {
+  if (mcpClient === null || typeof mcpClient !== 'object') return false
+  const candidate = mcpClient as {
+    Config?: unknown
+    capabilities?: { toolLoading?: unknown }
+  }
+  if (typeof candidate.capabilities?.toolLoading === 'boolean') {
+    return candidate.capabilities.toolLoading
+  }
+  if (typeof candidate.Config !== 'function') return false
+  try {
+    const parse = candidate.Config as (value: Record<string, unknown>) => Record<string, unknown>
+    const defaults = parse({
+      transport: 'streamable-http',
+      serverName: 'capability-probe',
+      url: 'https://127.0.0.1/mcp',
+    })
+    const explicit = parse({
+      transport: 'streamable-http',
+      serverName: 'capability-probe',
+      url: 'https://127.0.0.1/mcp',
+      toolLoading: 'on-demand',
+    })
+    return defaults?.toolLoading === 'eager' && explicit?.toolLoading === 'on-demand'
+  } catch {
+    return false
+  }
 }
 
 /** Owns all mcp-client child fibers so later session-scoped switches only change this module. */
 export class MountManager {
+  readonly onDemandSupported: boolean
   private readonly context: Context
   private readonly gateway: GatewayEndpoints
   private readonly mcpClient: McpClientPlugin
@@ -69,6 +108,7 @@ export class MountManager {
     this.context = options.context
     this.gateway = options.gateway
     this.mcpClient = options.mcpClient ?? defaultMcpClient
+    this.onDemandSupported = supportsOnDemandToolLoading(this.mcpClient)
     this.now = options.now ?? (() => new Date())
     this.onChanged = options.onChanged
   }
@@ -76,7 +116,7 @@ export class MountManager {
   mount(id: string, connector: StoredConnector): Promise<ConnectorMountSnapshot> {
     return this.serialize(async () => {
       this.mountInternal(id, connector)
-      return this.snapshot(id, connector.enabled)
+      return this.snapshot(id, connector)
     })
   }
 
@@ -90,7 +130,7 @@ export class MountManager {
       await this.unmountInternal(id)
       const entry = this.mountInternal(id, connector)
       await settle(entry.fiber)
-      return this.snapshot(id, connector.enabled)
+      return this.snapshot(id, connector)
     })
   }
 
@@ -119,8 +159,8 @@ export class MountManager {
   ): ConnectorMountSnapshot[] {
     return Object.entries(connectors).map(([id, connector]) => this.snapshot(
       id,
-      connector.enabled,
-      probes[id],
+      connector,
+      Object.hasOwn(probes, id) ? probes[id] : undefined,
       reauthRequired.has(id),
     ))
   }
@@ -146,12 +186,14 @@ export class MountManager {
 
     try {
       const endpoint = this.gateway.endpoint(id)
+      const effectiveToolLoading = this.effectiveToolLoadingFor(connector)
       const fiber = this.context.plugin(this.mcpClient, {
         transport: 'streamable-http',
         serverName: id,
         url: endpoint.url,
         headers: endpoint.headers,
         failOnStartupError: true,
+        ...(effectiveToolLoading === 'on-demand' ? { toolLoading: 'on-demand' as const } : {}),
       })
       entry.fiber = fiber
       fiber.then(
@@ -184,17 +226,25 @@ export class MountManager {
     this.onChanged?.()
   }
 
+  private effectiveToolLoadingFor(connector: StoredConnector): ToolLoadingMode {
+    return this.onDemandSupported && normalizeToolLoading(connector.toolLoading) === 'on-demand'
+      ? 'on-demand'
+      : 'eager'
+  }
+
   private snapshot(
     id: string,
-    enabled: boolean,
+    connector: StoredConnector,
     probe?: ProbeStatusInput,
     requiresReauth = false,
   ): ConnectorMountSnapshot {
     const entry = this.mounts.get(id)
     const registeredTools = this.toolNames(id)
     const phase = entry ? phaseOf(entry.fiber) : null
+    const toolLoading = normalizeToolLoading(connector.toolLoading)
+    const effectiveToolLoading = this.effectiveToolLoadingFor(connector)
     const derived = deriveConnectorStatus({
-      enabled,
+      enabled: connector.enabled,
       mount: entry ? { phase: phase ?? 'unknown', settled: entry.settled, error: entry.error } : undefined,
       tools: entry ? registeredTools : [],
       probe,
@@ -202,7 +252,7 @@ export class MountManager {
     })
     return {
       id,
-      enabled,
+      enabled: connector.enabled,
       status: derived.status,
       phase,
       generation: entry?.generation ?? null,
@@ -210,6 +260,9 @@ export class MountManager {
       tools: registeredTools ?? [],
       error: derived.error,
       errorCode: entry?.errorCode ?? null,
+      toolLoading,
+      effectiveToolLoading,
+      onDemandSupported: this.onDemandSupported,
     }
   }
 
@@ -240,10 +293,12 @@ function sameMountConfig(left: StoredConnector, right: StoredConnector): boolean
     remote: left.remote,
     auth: left.auth,
     toolPolicy: normalizeToolPolicy(left.toolPolicy) ?? null,
+    toolLoading: normalizeToolLoading(left.toolLoading),
   }) === JSON.stringify({
     remote: right.remote,
     auth: right.auth,
     toolPolicy: normalizeToolPolicy(right.toolPolicy) ?? null,
+    toolLoading: normalizeToolLoading(right.toolLoading),
   })
 }
 

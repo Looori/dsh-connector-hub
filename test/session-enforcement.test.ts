@@ -413,6 +413,8 @@ const nextDshPaths = {
   scope: tryResolveNextDsh('@deepseek-ai/dsh-scope'),
   tools: tryResolveNextDsh('@deepseek-ai/dsh-tools'),
   nativeRegistry: tryResolveNextDsh('@deepseek-ai/dsh-tool-registry-native'),
+  ptcRegistry: tryResolveNextDsh('@deepseek-ai/dsh-tool-registry-ptc'),
+  mcpClient: tryResolveNextDsh('@deepseek-ai/dsh-mcp-client'),
 }
 
 const hasNextDsh = Boolean(
@@ -665,5 +667,294 @@ describe.skipIf(!hasNextDsh)('real DSH 0.3.x compatibility & ToolsService integr
     await enforcer.reconcileDiskPolicies()
     expect(root.tools!.getAll(agent).map((t) => t.name)).toEqual(['local_echo'])
     expect(enforcer.liveSessionTools('session-next')).toEqual([])
+  })
+
+  it('mounts real DSH 0.3.x on-demand connector, preserves gateway toolPolicy, and enforces load_tools & PTC session denial', async () => {
+    const { createServer } = await import('node:http')
+    const { CredentialGateway } = await import('../packages/connector-hub/src/host/gateway')
+    const { MountManager } = await import('../packages/connector-hub/src/host/mounts')
+    const { MemorySecretStore } = await import('../packages/connector-hub/src/host/secrets')
+    const { publicToolName } = await import('../packages/connector-hub/src/host/tools-compat')
+
+    const cordisMod = await import(pathToFileURL(nextDshPaths.cordis!).href)
+    const NextContext = (
+      cordisMod.Context ?? (cordisMod.default as { Context?: unknown } | undefined)?.Context
+    ) as new () => Context & {
+      provide: (name: string, val?: unknown) => void
+      set: (name: string, val: unknown) => void
+      plugin: (p: unknown, c?: unknown) => Promise<{ dispose: () => Promise<void> }>
+      inject: (deps: string[], cb: (ctx: Context) => void) => Promise<{ dispose: () => Promise<void> }>
+      tools?: {
+        getAll: (scope?: unknown) => Array<{ name: string }>
+        execute: (input: {
+          calls: Array<{ id: string; name: string; arguments: string }>
+          agent: unknown
+          signal: AbortSignal
+        }) => Promise<{ results: Array<{ callId: string; result: { isError?: boolean; content?: unknown; value?: unknown } }> }>
+        setRoot: (registry: unknown) => () => void
+      }
+    }
+
+    const scopeMod = await import(pathToFileURL(nextDshPaths.scope!).href)
+    const createScope = (
+      scopeMod.createScope ?? (scopeMod.default as { createScope?: unknown } | undefined)?.createScope
+    ) as (ctx: Context, key: object, options?: Record<string, unknown>) => {
+      ctx: Context
+      dispose: () => Promise<void>
+    }
+
+    const toolsMod = await import(pathToFileURL(nextDshPaths.tools!).href)
+    const ToolsService = unwrapDefault<new (ctx: Context) => unknown>(toolsMod)
+
+    const nativeMod = await import(pathToFileURL(nextDshPaths.nativeRegistry!).href)
+    const NativeToolRegistry = (
+      nativeMod.NativeToolRegistry ??
+      (nativeMod.default as { NativeToolRegistry?: unknown } | undefined)?.NativeToolRegistry ??
+      unwrapDefault(nativeMod)
+    ) as new () => unknown
+
+    const ptcMod = await import(pathToFileURL(nextDshPaths.ptcRegistry!).href)
+    const PtcToolRegistry = (
+      ptcMod.PtcToolRegistry ??
+      (ptcMod.default as { PtcToolRegistry?: unknown } | undefined)?.PtcToolRegistry
+    ) as new (ctx: Context, opts: Record<string, unknown>) => {
+      mountRoot: () => () => void
+      bindings: (scope?: unknown) => Array<{ name: string }>
+    }
+
+    const mcpClientMod = await import(pathToFileURL(nextDshPaths.mcpClient!).href)
+
+    const upstreamCalls: string[] = []
+    const mcpServer = createServer((req, res) => {
+      if (req.headers['x-api-key'] !== 'od-secret') {
+        res.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"unauthorized"}')
+        return
+      }
+      if (req.method !== 'POST') {
+        res.writeHead(405).end()
+        return
+      }
+      const chunks: Buffer[] = []
+      req.on('data', c => chunks.push(Buffer.from(c)))
+      req.on('end', () => {
+        const rawBody = Buffer.concat(chunks).toString('utf8')
+        if (!rawBody) {
+          res.writeHead(400).end()
+          return
+        }
+        const msg = JSON.parse(rawBody) as { id?: unknown; method?: string; params?: { name?: string } }
+        if (msg.id === undefined) {
+          res.writeHead(202).end()
+          return
+        }
+        if (msg.method === 'initialize') {
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'od-mcp', version: '1.0.0' } },
+          }))
+          return
+        }
+        if (msg.method === 'tools/list') {
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: {
+              tools: [
+                { name: 'read_item', description: 'Read item', annotations: { readOnlyHint: true }, inputSchema: { type: 'object', properties: {} } },
+                { name: 'delete_item', description: 'Delete item', annotations: { destructiveHint: true }, inputSchema: { type: 'object', properties: {} } },
+                { name: 'ping', description: 'Ping', annotations: { readOnlyHint: true }, inputSchema: { type: 'object', properties: {} } },
+              ],
+            },
+          }))
+          return
+        }
+        if (msg.method === 'tools/call') {
+          upstreamCalls.push(msg.params?.name ?? '')
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { content: [{ type: 'text', text: `called:${msg.params?.name}` }] },
+          }))
+          return
+        }
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+          jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'not found' },
+        }))
+      })
+    })
+    await new Promise<void>(resolveListen => mcpServer.listen(0, '127.0.0.1', resolveListen))
+    cleanups.push(() => new Promise<void>(resolveClose => {
+      mcpServer.close(() => resolveClose())
+      mcpServer.closeAllConnections()
+    }))
+    const addr = mcpServer.address() as { port: number }
+
+    const connector = {
+      catalogRevision: '2026-12-16.1',
+      remote: { type: 'streamable-http' as const, url: `http://127.0.0.1:${addr.port}/mcp` },
+      auth: {
+        type: 'api-key' as const, in: 'header' as const, name: 'x-api-key',
+        label: { zh: 'Key', en: 'Key' }, helpUrl: 'https://example.com',
+      },
+      enabled: true,
+      addedAt: '2026-12-16T00:00:00.000Z',
+      toolPolicy: { readOnly: true },
+      toolLoading: 'on-demand' as const,
+    }
+
+    const secrets = new MemorySecretStore()
+    await secrets.write('alpha', { v: 1, apiKey: 'od-secret' })
+    const gateway = await CredentialGateway.start({
+      getConnector: id => (id === 'alpha' ? connector : undefined),
+      secrets,
+    })
+    cleanups.push(() => gateway.close())
+
+    const dataDir = await mkdtemp(join(tmpdir(), 'dsh-ch-od-next-'))
+    dirs.push(dataDir)
+    const sessionStore = new SessionPolicyStore(dataDir)
+    await sessionStore.setConnectorEnabled('sess-disabled', 'alpha', false)
+
+    const root = new NextContext()
+    const sections = new Map<string, (ctx: { scope?: unknown }) => string>()
+    root.provide('systemPrompt', {
+      tools: () => () => {},
+      section: (def: { name: string; text: (ctx: { scope?: unknown }) => string }) => {
+        sections.set(def.name, def.text)
+        return () => { sections.delete(def.name) }
+      },
+      getSectionOrder: () => 0,
+    })
+
+    const toolsFiber = await root.plugin(ToolsService)
+    cleanups.push(() => toolsFiber.dispose())
+
+    let loopCtx!: Context
+    const loopInject = await root.inject(['tools'], ctx => { loopCtx = ctx })
+    cleanups.push(() => loopInject.dispose())
+
+    const enforcer = new SessionConnectorEnforcer(root, sessionStore, {
+      knownToolNames: () => [
+        publicToolName('alpha', 'load_tools'),
+        ...gateway.getDiscoveredTools('alpha').map(tool => publicToolName('alpha', tool.name)),
+      ],
+      pollIntervalMs: 0,
+    })
+    enforcer.install()
+    cleanups.push(() => enforcer.dispose())
+
+    const mounts = new MountManager({
+      context: root,
+      gateway,
+      mcpClient: mcpClientMod as never,
+      onChanged: () => enforcer.syncAll(),
+    })
+    cleanups.push(() => mounts.dispose())
+    expect(mounts.onDemandSupported).toBe(true)
+
+    const unsetNative = root.tools!.setRoot(new NativeToolRegistry())
+    const mounted = await mounts.remount('alpha', connector)
+    expect(mounted).toMatchObject({
+      status: 'connected',
+      toolLoading: 'on-demand',
+      effectiveToolLoading: 'on-demand',
+      onDemandSupported: true,
+      tools: ['mcp__alpha__load_tools'],
+    })
+    expect(gateway.getDiscoveredTools('alpha').map(t => t.name).sort()).toEqual(['delete_item', 'ping', 'read_item'])
+
+    const agentDisabled = { id: 'sess-disabled', ctx: {} } as unknown as SessionAgentLike
+    const scopeDisabled = createScope(loopCtx, agentDisabled)
+    cleanups.push(() => scopeDisabled.dispose())
+    ;(agentDisabled as { ctx: unknown }).ctx = scopeDisabled.ctx
+    await enforcer.onAgentCreated(agentDisabled, 'startup')
+
+    const agentEnabled = { id: 'sess-enabled', ctx: {} } as unknown as SessionAgentLike
+    const scopeEnabled = createScope(loopCtx, agentEnabled)
+    cleanups.push(() => scopeEnabled.dispose())
+    ;(agentEnabled as { ctx: unknown }).ctx = scopeEnabled.ctx
+    await enforcer.onAgentCreated(agentEnabled, 'startup')
+
+    // Disabled session must NOT see load_tools or the on-demand prompt catalog
+    expect(root.tools!.getAll(agentDisabled).map(t => t.name)).toEqual([])
+    expect(sections.get('mcp:alpha:tools')?.({ scope: agentDisabled })).toBe('')
+    const deniedLoad = await root.tools!.execute({
+      calls: [{ id: 'd1', name: 'mcp__alpha__load_tools', arguments: '{"tools":["read_item"]}' }],
+      agent: agentDisabled,
+      signal: new AbortController().signal,
+    })
+    expect(deniedLoad.results[0].result.isError).toBe(true)
+
+    // Enabled session sees load_tools + policy-filtered prompt catalog (no delete_item!)
+    expect(root.tools!.getAll(agentEnabled).map(t => t.name)).toEqual(['mcp__alpha__load_tools'])
+    const promptCatalog = sections.get('mcp:alpha:tools')?.({ scope: agentEnabled }) ?? ''
+    expect(promptCatalog).toContain('read_item')
+    expect(promptCatalog).toContain('ping')
+    expect(promptCatalog).not.toContain('delete_item')
+
+    // Attempting to load blocked delete_item fails because gateway filtered tools/list
+    const blockedLoad = await root.tools!.execute({
+      calls: [{ id: 'b1', name: 'mcp__alpha__load_tools', arguments: '{"tools":["delete_item"]}' }],
+      agent: agentEnabled,
+      signal: new AbortController().signal,
+    })
+    expect(blockedLoad.results[0].result.isError).toBe(true)
+
+    // Loading read_item only registers it in agentEnabled's scope and invokes through gateway
+    const loaded = await root.tools!.execute({
+      calls: [{ id: 'l1', name: 'mcp__alpha__load_tools', arguments: '{"tools":["read_item"]}' }],
+      agent: agentEnabled,
+      signal: new AbortController().signal,
+    })
+    expect(loaded.results[0].result.isError).toBeFalsy()
+    expect(root.tools!.getAll(agentEnabled).map(t => t.name).sort()).toEqual([
+      'mcp__alpha__load_tools',
+      'mcp__alpha__read_item',
+    ])
+    expect(root.tools!.getAll(agentDisabled).map(t => t.name)).toEqual([])
+
+    const execLoaded = await root.tools!.execute({
+      calls: [{ id: 'e1', name: 'mcp__alpha__read_item', arguments: '{}' }],
+      agent: agentEnabled,
+      signal: new AbortController().signal,
+    })
+    expect(execLoaded.results[0].result.isError).toBeFalsy()
+    expect(upstreamCalls).toEqual(['read_item'])
+
+    // Disabling alpha mid-session hides load_tools + catalog AND blocks already-loaded read_item via guard()
+    await sessionStore.setConnectorEnabled('sess-enabled', 'alpha', false)
+    enforcer.syncAll()
+    expect(root.tools!.getAll(agentEnabled).map(t => t.name)).not.toContain('mcp__alpha__load_tools')
+    expect(sections.get('mcp:alpha:tools')?.({ scope: agentEnabled })).toBe('')
+    const blockedAfterDisable = await root.tools!.execute({
+      calls: [{ id: 'e2', name: 'mcp__alpha__read_item', arguments: '{}' }],
+      agent: agentEnabled,
+      signal: new AbortController().signal,
+    })
+    expect(blockedAfterDisable.results[0].result.isError).toBe(true)
+    expect((blockedAfterDisable.results[0].result as { error?: { message?: string } }).error?.message).toBe(
+      'Connector "alpha" is disabled for this session',
+    )
+    expect(upstreamCalls).toEqual(['read_item'])
+
+    // Switch to real PtcToolRegistry root: verify load_tools is excluded from PTC bindings for disabled sessions
+    unsetNative()
+    root.provide('ptcRuntime', {
+      language: 'typescript',
+      programFormat: 'function-body',
+      sandboxMode: 'standard',
+      retainsState: false,
+    })
+    const ptc = new PtcToolRegistry(root, { name: 'run_code', config: {}, host: 'bound' })
+    const disposePtc = ptc.mountRoot()
+    cleanups.push(() => disposePtc())
+
+    const agentPtcEnabled = { id: 'sess-ptc-on', ctx: {} } as unknown as SessionAgentLike
+    const scopePtcOn = createScope(loopCtx, agentPtcEnabled)
+    cleanups.push(() => scopePtcOn.dispose())
+    ;(agentPtcEnabled as { ctx: unknown }).ctx = scopePtcOn.ctx
+    await enforcer.onAgentCreated(agentPtcEnabled, 'startup')
+
+    expect(root.tools!.getAll(agentDisabled).map(t => t.name)).toEqual(['run_code'])
+    expect(ptc.bindings(agentDisabled).map(b => b.name)).not.toContain('mcp__alpha__load_tools')
+    expect(ptc.bindings(agentPtcEnabled).map(b => b.name)).toContain('mcp__alpha__load_tools')
   })
 })

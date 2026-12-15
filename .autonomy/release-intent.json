@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "rel-2026-12-13-0.5.1-r1",
-  "mode": "idle",
-  "version": "0.5.1",
-  "tier": 1,
+  "id": "rel-2026-12-16-0.6.0-r1",
+  "mode": "full-release",
+  "version": "0.6.0",
+  "tier": 2,
   "notes": {
-    "zh": "兼容 DeepSeek Harness 0.3.x 并修复上游哨兵回归（v0.5.1，LES-011）：将 engines.dsh 与 DSH 可选 peer 兼容范围扩展至 >=0.2.1-rc.5 <0.4.0（通过 @deepseek-ai/dsh@0.3.0-rc.1 全量 E2E、Native/PTC ToolsService 与严格版本兼容门禁验证）；修复 market/build.mjs 允许历史版本保留各自已发布的 engines.dsh；修复 session-toggles E2E 适配 0.3.0-rc.1 自适应目录选择器（通过 SSH_CONNECTION 走 browse 后端）；并在 CI/Sentinel 矩阵增加 npm 瞬态重试与告警自动关闭。",
-    "en": "Adds DeepSeek Harness 0.3.x compatibility and repairs upstream sentinel regression (v0.5.1, LES-011): expands engines.dsh and optional DSH peerDependencies to >=0.2.1-rc.5 <0.4.0 (verified against @deepseek-ai/dsh@0.3.0-rc.1 across full Playwright E2E, real ToolsService/Native/PTC registries, and dsh-app-boot compatibility checks); fixes market/build.mjs so historical published releases retain their own engines.dsh; updates session-toggles E2E to select the browse directory picker via SSH_CONNECTION across both 0.2.1-rc.5 and 0.3.0-rc.1; and hardens CI/Sentinel npm matrix installs and auto-closure of resolved upstream compatibility alerts."
+    "zh": "新增按连接器「按需加载工具」（v0.6.0，ADR-009 / ADR-010）：支持在 DSH >=0.3.0 将任意连接器切换为 `toolLoading: 'on-demand'`（仅注册轻量 `load_tools` 加载器并注入按需提示词目录，显著降低大连接器上下文占用），在 DSH 0.2.x 自动优雅回退为全量加载并清晰展示回退状态；本地凭据网关 `toolPolicy`（只读保护与单工具禁用）继续在 `tools/list` 与 `tools/call` 双层隔离生效；界面与会话连接器弹窗准确区分运行时注册工具数与网关可用工具数；`SessionConnectorEnforcer` 在 Native 与 PTC 根模式下同步隔离 `load_tools` 与按需加载工具；新增 `POST /api/connector-hub/set-tool-loading` 并在 `0.2.1-rc.5` 与真实 `0.3.0-rc.2` 下完成全量单测、PTC/McpToolLoader 集成测试及 Playwright E2E 验证。",
+    "en": "Adds per-connector on-demand tool loading (v0.6.0, ADR-009 / ADR-010): lets users switch any connector to `toolLoading: 'on-demand'` on DSH >=0.3.0 (registering only the `load_tools` loader and prompt catalog instead of eagerly loading every tool schema) with graceful eager fallback on DSH 0.2.x; preserves local credential gateway `toolPolicy` filtering before `McpToolLoader` and on `tools/call`; surfaces distinct runtime-registered vs gateway-allowed tool counts in both Yours and Session Connectors; enforces per-session `load_tools` denial across Native and PTC roots; adds owner-only `POST /api/connector-hub/set-tool-loading`; and passes full unit, real `McpToolLoader`/`PtcToolRegistry`, and Playwright DSH E2E suites on both `0.2.1-rc.5` and `0.3.0-rc.2`."
   }
 }

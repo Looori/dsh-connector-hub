@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-13",
+  "updatedAt": "2026-12-16",
   "decisions": [
     {
       "id": "ADR-001",
@@ -64,6 +64,13 @@
       "title": "Strategy refresh for DSH 0.3.x inflection point: adopt per-connector on-demand tool loading (Product Critic approved)",
       "status": "accepted",
       "summary": "Triggered by upstream @deepseek-ai/dsh@0.3.0-rc.1 (experimental dsh-client-ui-connectors, dsh-mcp-client toolLoading='on-demand' / McpToolLoader, dsh-mcp-resources, strict engines.dsh preflight in dsh-app-boot) and MCP 2026-07-28 / @modelcontextprotocol/client@2.5.0 trends. Evaluated 3 proposals with independent read-only Product Critic (conversation 1afff554): (A) per-connector on-demand tool loading, (B) Wave 2 catalog expansion (Linear, Sentry, Figma, Cloudflare, Feishu), (C) local gateway telemetry timeline. Product Critic vetoed B (duplicates existing H3 items, Figma requires forbidden DCR rather than CIMD, Feishu wraps local CLI, Linear collides with dsh-linear, premature before tiered catalog) and C (duplicates H2 actionable diagnostics while adding disproportionate Tier 2 secret-exposure surface). Approved tightened Proposal A (PRODUCT_CRITIC_VERDICT: APPROVE [A]): expose per-connector toolLoading ('eager' | 'on-demand') on DSH >=0.3.0 with graceful 0.2.x fallback, strip context-budget-allocator bloat, preserve gateway toolPolicy filtering, surface accurate gateway-vs-runtime tool counts, and include publicToolName(id, 'load_tools') in SessionConnectorEnforcer.knownToolNames() for PTC roots — gated behind P1 DSH 0.3.0 compatibility."
+    },
+    {
+      "id": "ADR-010",
+      "date": "2026-12-16",
+      "title": "Per-connector on-demand tool loading with 0.2.x fallback, gateway-vs-runtime counts, and PTC/session guardrails",
+      "status": "accepted",
+      "summary": "Problem: With @deepseek-ai/dsh@0.3.0-rc.2 promoted to npm latest, all connectors still mount eagerly, injecting every tool schema from large MCP servers (20-35 tools) into every session prompt. Decision: (1) Persist optional toolLoading: 'eager' | 'on-demand' inside connectors.json schemaVersion 1 (defaulting/normalizing 'eager' to omitted for full backward compatibility) and preserve it across key rotations, OAuth reauthorizations, and catalog updates; (2) Dynamically probe mcpClient.Config in MountManager.supportsOnDemandToolLoading() so DSH >=0.3.0 (and >=0.2.3-alpha.3) mounts with toolLoading: 'on-demand' while 0.2.1-rc.5/0.2.2 gracefully falls back to eager mounting (effectiveToolLoading: 'eager', onDemandSupported: false) without mutating shared connectors.json on disk; (3) Expose owner-only POST /api/connector-hub/set-tool-loading (rejecting 'on-demand' with 409 when !onDemandSupported while allowing 'eager' reset) and an On-demand toggle inside ToolPermissions modal + badges/details in MineRow and SessionConnectorsControl; (4) Distinguish runtimeToolCount (root-registered tools, i.e. 1 load_tools loader in on-demand mode) from gatewayToolCount (gateway-allowed upstream tools after toolPolicy filtering); (5) Include publicToolName(id, 'load_tools') in Host knownToolNames() so SessionConnectorEnforcer hides load_tools and its mcp:<id>:tools prompt catalog under both Native and PTC roots, while tools.guard() synchronously blocks any previously-loaded agent-scoped tools if a connector is later disabled mid-session. Security impact: Credential storage and gateway forwarding are unchanged; gateway toolPolicy still filters tools/list before McpToolLoader builds its prompt catalog and hard-blocks disallowed tools/call requests; session disabling denies load_tools and guards execution fail-closed. Verification plan: Unit tests for config/routes/mounts/service/UI, real DSH 0.3.0-rc.2 integration tests covering McpToolLoader + NativeToolRegistry + PtcToolRegistry + SessionConnectorEnforcer, full Playwright DSH E2E across 0.2.1-rc.5 (graceful fallback) and 0.3.0-rc.2 (real on-demand mounting, toolPolicy filtering, session denial, and Host restart persistence), plus independent Red-Team audit."
     }
   ],
   "lessons": [
@@ -121,6 +128,11 @@
       "id": "LES-011",
       "area": "dsh-compatibility",
       "summary": "DSH 0.3.0-rc.1 enforces engines.dsh strictly in dsh-app-boot/dsh-plugin-manager and moved browse/native directoryFlow slot registration into dsh-host-directory-picker-auto/client, breaking E2E overrides that disabled directory-picker. Select browse mode via SSH_CONNECTION without disabling directory-picker, keep historical market/releases.json engine ranges immutable per published version (validate only matching manifest.version in market/build.mjs), and retry transient npm matrix installs on CI."
+    },
+    {
+      "id": "LES-012",
+      "area": "dsh-compatibility",
+      "summary": "In DSH 0.3.x, McpToolLoader registers mcp__<id>__load_tools globally (leaving only 1 root-registered tool regardless of upstream tool count) and registers loaded tools inside createScope(mcpClientCtx, agent), which shares the agent's own ToolLayer where ToolsService.restrict() only filters inherited layers. Always include publicToolName(id, 'load_tools') in Host knownToolNames() so restrict() hides load_tools and its prompt catalog on both Native and PTC roots, pair with fail-closed tools.guard() to block mid-session disabled tools already loaded into own scope, distinguish runtimeToolCount from gatewayToolCount (excluding shadowed upstream load_tools), and probe mcpClient.Config dynamically for 0.2.x eager fallback."
     }
   ]
 }

@@ -1,5 +1,11 @@
 import type { CatalogUpdate } from '../shared/catalog'
-import { getStoredConnector, type ConnectorConfig, type StoredConnector } from '../shared/config'
+import {
+  getStoredConnector,
+  isToolLoadingMode,
+  type ConnectorConfig,
+  type StoredConnector,
+  type ToolLoadingMode,
+} from '../shared/config'
 import {
   getSessionPolicy,
   SessionPolicyError,
@@ -44,6 +50,8 @@ export interface ConnectorView extends ConnectorMountSnapshot {
   auth: StoredConnector['auth']
   toolPolicy: ConnectorToolPolicy | null
   availableTools: ConnectorToolInfo[]
+  runtimeToolCount: number
+  gatewayToolCount: number
   lastProbe: ConnectorProbeResult | null
   account?: string | null
   catalogUpdate: Omit<CatalogUpdate, 'id'> | null
@@ -202,6 +210,7 @@ export class ConnectorHubService {
         enabled: existing?.enabled ?? true,
         addedAt: existing?.addedAt ?? this.now().toISOString(),
         ...(existing?.toolPolicy === undefined ? {} : { toolPolicy: structuredClone(existing.toolPolicy) }),
+        ...(existing?.toolLoading === undefined ? {} : { toolLoading: existing.toolLoading }),
       },
     }
   }
@@ -228,6 +237,8 @@ export class ConnectorHubService {
       if (existing) {
         if (existing.toolPolicy === undefined) delete nextCandidate.toolPolicy
         else nextCandidate.toolPolicy = structuredClone(existing.toolPolicy)
+        if (existing.toolLoading === undefined) delete nextCandidate.toolLoading
+        else nextCandidate.toolLoading = existing.toolLoading
       }
       const probe = await this.probeOAuthCandidate(id, nextCandidate, secret)
       if (!probe.ok) throw new ConnectorHubError(probe.error ?? 'OAuth probe failed')
@@ -366,6 +377,42 @@ export class ConnectorHubService {
     })
   }
 
+  setToolLoading(id: string, input: ToolLoadingMode): Promise<ConnectorView> {
+    return this.serialize(async () => {
+      if (!isToolLoadingMode(input)) throw new ConnectorHubError('toolLoading must be "eager" or "on-demand"')
+      const config = await this.sync()
+      const existing = getStoredConnector(config.connectors, id)
+      if (!existing) throw new ConnectorHubError('Connector is not added', 404)
+      if (input === 'on-demand' && !this.mounts.onDemandSupported) {
+        throw new ConnectorHubError('On-demand tool loading requires DeepSeek Harness 0.3.0 or later', 409)
+      }
+      this.bumpConfiguration(id)
+      try {
+        const next = await this.store.update(draft => {
+          const target = getStoredConnector(draft.connectors, id)
+          if (!target) throw new ConnectorHubError('Connector is not added', 404)
+          if (input === 'eager') delete target.toolLoading
+          else target.toolLoading = 'on-demand'
+        })
+        const connector = getStoredConnector(next.connectors, id)
+        if (!connector) throw new ConnectorHubError('Connector is not added', 404)
+        if (connector.enabled && !this.reauthRequired.has(id)) {
+          const mount = await this.mounts.remount(id, connector)
+          if (mount.status === 'failed') {
+            throw new ConnectorHubError(mount.error ?? 'MCP client mount failed', 502)
+          }
+        }
+        return this.view(id, connector)
+      } catch (error) {
+        await this.store.write(config).catch(() => {})
+        if (existing.enabled && !this.reauthRequired.has(id)) {
+          await this.mounts.remount(id, existing).catch(() => {})
+        }
+        throw error
+      }
+    })
+  }
+
   getSessionConnectors(rawSessionId: string): Promise<SessionConnectorsResponse> {
     return this.serialize(async () => {
       const sessionId = parseSessionIdOrThrow(rawSessionId)
@@ -466,14 +513,21 @@ export class ConnectorHubService {
         probe ? { [id]: probe } : {},
         this.reauthRequired,
       )[0]
+      const availableTools = this.availableTools(id, connector)
+      const gatewayCount = connector.enabled ? gatewayToolCountFor(id, mount, availableTools) : 0
+      const runtimeCount = connector.enabled ? mount.tools.length : 0
       return {
         id,
         enabledInSession: !disabledSet.has(id),
         globallyEnabled: connector.enabled,
         status: mount.status,
         toolPolicy: normalizeToolPolicy(connector.toolPolicy) ?? null,
+        toolLoading: mount.toolLoading,
+        effectiveToolLoading: mount.effectiveToolLoading,
         tools: mount.tools,
-        availableToolCount: mount.tools.length,
+        availableToolCount: gatewayCount,
+        runtimeToolCount: runtimeCount,
+        gatewayToolCount: gatewayCount,
       }
     })
     return {
@@ -511,6 +565,8 @@ export class ConnectorHubService {
     const catalogUpdate = currentUpdates.find(update => update.id === id) ?? null
     const toolPolicy = normalizeToolPolicy(connector.toolPolicy) ?? null
     const availableTools = this.availableTools(id, connector)
+    const runtimeToolCount = mount.tools.length
+    const gatewayToolCount = gatewayToolCountFor(id, mount, availableTools)
     return {
       ...mount,
       catalogRevision: connector.catalogRevision,
@@ -519,6 +575,8 @@ export class ConnectorHubService {
       auth: structuredClone(connector.auth),
       toolPolicy,
       availableTools,
+      runtimeToolCount,
+      gatewayToolCount,
       lastProbe: probe,
       account,
       catalogUpdate: catalogUpdate
@@ -557,6 +615,8 @@ export class ConnectorHubService {
     return this.mounts.list({})[0] ?? {
       id, enabled: false, status: 'disabled', phase: null, generation: null,
       mountedAt: null, tools: [], error: null, errorCode: null,
+      toolLoading: 'eager', effectiveToolLoading: 'eager',
+      onDemandSupported: this.mounts.onDemandSupported,
     }
   }
 
@@ -565,6 +625,22 @@ export class ConnectorHubService {
     this.queue = result.then(() => undefined, () => undefined)
     return result
   }
+}
+
+function gatewayToolCountFor(
+  id: string,
+  mount: ConnectorMountSnapshot,
+  availableTools: readonly ConnectorToolInfo[],
+): number {
+  if (availableTools.length > 0) {
+    const loaderPublicName = mount.effectiveToolLoading === 'on-demand'
+      ? publicToolName(id, 'load_tools')
+      : null
+    return availableTools.filter(tool => (
+      tool.allowed && (loaderPublicName === null || tool.publicName !== loaderPublicName)
+    )).length
+  }
+  return mount.effectiveToolLoading === 'eager' ? mount.tools.length : 0
 }
 
 function parseSessionIdOrThrow(value: unknown): string {

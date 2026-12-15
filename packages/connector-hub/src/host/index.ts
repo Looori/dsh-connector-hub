@@ -36,6 +36,7 @@ export async function apply(ctx: Context, config: ConnectorHubConfig = {}): Prom
       const connectors = store.snapshot()?.connectors ?? {}
       const names = new Set<string>()
       for (const [id, connector] of Object.entries(connectors)) {
+        names.add(publicToolName(id, 'load_tools'))
         for (const tool of gatewayRef?.getDiscoveredTools(id) ?? []) {
           names.add(publicToolName(id, tool.name))
         }

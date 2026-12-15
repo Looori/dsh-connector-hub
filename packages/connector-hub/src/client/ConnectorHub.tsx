@@ -11,6 +11,7 @@ import {
   Toast,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ApiKeyAuth, CatalogConnector, LocalizedText } from '../shared/catalog'
+import type { ToolLoadingMode } from '../shared/config'
 import type { ConnectorView } from '../host/service'
 import { createConnectorHubApi, type CatalogResponse, type ConnectorHubApi } from './api'
 import type { LocaleKey, Translate } from './locales'
@@ -363,7 +364,10 @@ export function ConnectorHub({
           connector={toolPolicyTarget.connector}
           name={toolPolicyTarget.name}
           api={api}
-          onClose={() => setToolPolicyTarget(null)}
+          onClose={dirty => {
+            setToolPolicyTarget(null)
+            if (dirty) void refresh()
+          }}
           onSaved={async () => {
             setToolPolicyTarget(null)
             showToast(t('toolPermissionsSaved'))
@@ -488,6 +492,16 @@ function MineRow(props: MineRowProps): ReactNode {
   const oauth = connector.auth.type === 'oauth'
   const hasCatalogUpdate = connector.catalogUpdate?.kind === 'changed'
   const availableTools = connector.availableTools ?? []
+  const allowedGatewayTools = availableTools.filter(tool => tool.allowed)
+  const configuredToolLoading = connector.toolLoading ?? 'eager'
+  const effectiveToolLoading = connector.effectiveToolLoading ?? configuredToolLoading
+  const runtimeToolCount = connector.runtimeToolCount ?? connector.tools.length
+  const gatewayToolCount = connector.gatewayToolCount ?? (
+    availableTools.length > 0
+      ? allowedGatewayTools.length
+      : (effectiveToolLoading === 'eager' ? runtimeToolCount : 0)
+  )
+  const totalGatewayTools = availableTools.length > 0 ? availableTools.length : gatewayToolCount
   const blockedCount = availableTools.length > 0
     ? availableTools.filter(tool => !tool.allowed).length
     : (connector.toolPolicy?.disabledTools?.length ?? 0)
@@ -513,6 +527,10 @@ function MineRow(props: MineRowProps): ReactNode {
         collapsedContent={(
           <span style={styles.rowSummary}>
             <ConnectorStatusTag status={connector.status} t={t} />
+            {effectiveToolLoading === 'on-demand' && <Tag tone="info">{t('onDemandBadge')}</Tag>}
+            {configuredToolLoading === 'on-demand' && effectiveToolLoading !== 'on-demand' && (
+              <Tag tone="warning">{t('onDemandFallbackBadge')}</Tag>
+            )}
             {connector.toolPolicy?.readOnly && <Tag tone="info">{t('readOnlyBadge')}</Tag>}
             {blockedCount > 0 && (
               <Tag tone="neutral">{t('toolsBlockedBadge').replace('{count}', String(blockedCount))}</Tag>
@@ -566,12 +584,43 @@ function MineRow(props: MineRowProps): ReactNode {
         )}
       >
         <dl style={styles.details}>
+          <dt>{t('toolLoadingLabel')}</dt>
+          <dd>
+            {effectiveToolLoading === 'on-demand'
+              ? t('toolLoadingOnDemandValue')
+              : configuredToolLoading === 'on-demand'
+                ? t('toolLoadingFallbackValue')
+                : t('toolLoadingEagerValue')}
+          </dd>
           <dt>{t('tools')}</dt>
           <dd>
             <div style={styles.toolsDetail}>
-              <div>
-                {connector.tools.length > 0 ? connector.tools.map(tool => <code key={tool} style={styles.tool}>{tool}</code>) : t('noTools')}
-              </div>
+              {(effectiveToolLoading === 'on-demand' || availableTools.length > 0) && (
+                <div style={styles.hint} data-testid={`tool-counts-${connector.id}`}>
+                  {t('toolCountsSummary')
+                    .replace('{runtime}', String(runtimeToolCount))
+                    .replace('{gateway}', String(gatewayToolCount))
+                    .replace('{total}', String(totalGatewayTools))}
+                </div>
+              )}
+              {effectiveToolLoading === 'on-demand' ? (
+                <>
+                  <div>
+                    <span style={styles.hint}>{t('runtimeToolsHeading')}: </span>
+                    {connector.tools.length > 0 ? connector.tools.map(tool => <code key={tool} style={styles.tool}>{tool}</code>) : t('noTools')}
+                  </div>
+                  <div>
+                    <span style={styles.hint}>{t('gatewayToolsHeading')}: </span>
+                    {allowedGatewayTools.length > 0
+                      ? allowedGatewayTools.map(tool => <code key={tool.publicName} style={styles.tool}>{tool.publicName}</code>)
+                      : t('noTools')}
+                  </div>
+                </>
+              ) : (
+                <div>
+                  {connector.tools.length > 0 ? connector.tools.map(tool => <code key={tool} style={styles.tool}>{tool}</code>) : t('noTools')}
+                </div>
+              )}
               <Button size="sm" variant="outline" disabled={props.busy} onClick={props.onToolPermissions}>
                 {t('toolPermissions')}
               </Button>
@@ -1017,17 +1066,36 @@ interface ToolPolicyModalProps {
   connector: ConnectorView
   name: string
   api: ConnectorHubApi
-  onClose: () => void
+  onClose: (dirty?: boolean) => void
   onSaved: () => Promise<void>
 }
 
+function samePolicyState(
+  left: { readOnly: boolean, disabledTools: string[] },
+  right: { readOnly: boolean, disabledTools: string[] },
+): boolean {
+  return left.readOnly === right.readOnly
+    && left.disabledTools.length === right.disabledTools.length
+    && left.disabledTools.every((item, idx) => item === right.disabledTools[idx])
+}
+
 function ToolPolicyModal({ t, connector, name, api, onClose, onSaved }: ToolPolicyModalProps): ReactNode {
-  const [readOnly, setReadOnly] = useState(connector.toolPolicy?.readOnly === true)
-  const [disabledTools, setDisabledTools] = useState<string[]>(() => [...(connector.toolPolicy?.disabledTools ?? [])])
+  const initialPolicy = {
+    readOnly: connector.toolPolicy?.readOnly === true,
+    disabledTools: [...(connector.toolPolicy?.disabledTools ?? [])].sort(),
+  }
+  const initialLoading: ToolLoadingMode = connector.toolLoading ?? 'eager'
+  const [readOnly, setReadOnly] = useState(initialPolicy.readOnly)
+  const [disabledTools, setDisabledTools] = useState<string[]>(() => initialPolicy.disabledTools)
+  const [toolLoading, setToolLoading] = useState<ToolLoadingMode>(initialLoading)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const committedPolicyRef = useRef(initialPolicy)
+  const committedLoadingRef = useRef<ToolLoadingMode>(initialLoading)
+  const anyCommittedRef = useRef(false)
   const disabledSet = useMemo(() => new Set(disabledTools), [disabledTools])
   const availableTools = connector.availableTools ?? []
+  const onDemandSupported = connector.onDemandSupported ?? false
 
   function toggleTool(toolName: string, enabled: boolean): void {
     setDisabledTools(current => {
@@ -1042,7 +1110,17 @@ function ToolPolicyModal({ t, connector, name, api, onClose, onSaved }: ToolPoli
     setBusy(true)
     setError(null)
     try {
-      await api.setToolPolicy(connector.id, { readOnly, disabledTools })
+      const desiredPolicy = { readOnly, disabledTools: [...disabledTools].sort() }
+      if (!samePolicyState(desiredPolicy, committedPolicyRef.current)) {
+        await api.setToolPolicy(connector.id, desiredPolicy)
+        committedPolicyRef.current = desiredPolicy
+        anyCommittedRef.current = true
+      }
+      if (toolLoading !== committedLoadingRef.current) {
+        await api.setToolLoading(connector.id, toolLoading)
+        committedLoadingRef.current = toolLoading
+        anyCommittedRef.current = true
+      }
       await onSaved()
     } catch (cause) {
       setError(errorMessage(cause))
@@ -1051,16 +1129,20 @@ function ToolPolicyModal({ t, connector, name, api, onClose, onSaved }: ToolPoli
     }
   }
 
+  function closeModal(): void {
+    if (!busy) onClose(anyCommittedRef.current)
+  }
+
   return (
     <Modal
       open
-      onClose={() => { if (!busy) onClose() }}
+      onClose={closeModal}
       title={t('toolPermissionsTitle')}
       description={name}
       closeLabel={t('close')}
       footer={(
         <div style={styles.modalFooter}>
-          <Button variant="ghost" disabled={busy} onClick={onClose}>{t('cancel')}</Button>
+          <Button variant="ghost" disabled={busy} onClick={closeModal}>{t('cancel')}</Button>
           <Button variant="primary" disabled={busy} onClick={() => { void save() }}>
             {busy ? t('savingToolPolicy') : t('saveToolPolicy')}
           </Button>
@@ -1078,6 +1160,20 @@ function ToolPolicyModal({ t, connector, name, api, onClose, onSaved }: ToolPoli
             disabled={busy}
             label={t('readOnlyGuardrail')}
             onChange={setReadOnly}
+          />
+        </div>
+        <div style={styles.policyToggleRow}>
+          <div style={styles.grow}>
+            <div><strong>{t('onDemandToggle')}</strong></div>
+            <div style={styles.hint}>
+              {onDemandSupported ? t('onDemandToggleHint') : t('onDemandUnsupportedHint')}
+            </div>
+          </div>
+          <Switch
+            checked={toolLoading === 'on-demand'}
+            disabled={busy || (!onDemandSupported && toolLoading === 'eager')}
+            label={t('onDemandToggle')}
+            onChange={enabled => setToolLoading(enabled ? 'on-demand' : 'eager')}
           />
         </div>
         {availableTools.length === 0 ? (

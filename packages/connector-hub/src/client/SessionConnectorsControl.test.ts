@@ -334,4 +334,33 @@ describe('SessionConnectorsControl', () => {
     resolvers[3](makeState('s2', false))
     await waitFor(() => expect((screen.getByRole('switch', { name: 'Amap' }) as HTMLButtonElement).disabled).toBe(false))
   })
+
+  it('shows On-demand tag and accurate gateway-vs-runtime tool counts', async () => {
+    const user = userEvent.setup()
+    const api = createMockApi({
+      sessionId: 's-od',
+      inheritedFrom: null,
+      liveTools: ['mcp__amap__load_tools'],
+      connectors: [{
+        id: 'amap',
+        enabledInSession: true,
+        globallyEnabled: true,
+        status: 'connected',
+        toolPolicy: { readOnly: true },
+        toolLoading: 'on-demand',
+        effectiveToolLoading: 'on-demand',
+        tools: ['mcp__amap__load_tools'],
+        availableToolCount: 12,
+        runtimeToolCount: 1,
+        gatewayToolCount: 12,
+      }],
+    })
+    render(createElement(SessionConnectorsControl, {
+      sessionId: 's-od', t, api, resolveText: text => text.en,
+    }))
+    await user.click(await screen.findByTestId('session-connectors-trigger'))
+    const row = screen.getByTestId('session-connector-row-amap')
+    expect(row.textContent).toContain('On-demand')
+    expect(row.textContent).toContain('12 tools (on-demand · 1 loader)')
+  })
 })

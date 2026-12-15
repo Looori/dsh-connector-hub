@@ -1,4 +1,4 @@
-import { CONNECTOR_ID_PATTERN } from './config'
+import { CONNECTOR_ID_PATTERN, type ToolLoadingMode } from './config'
 import type { ConnectorStatus } from './status'
 import type { ConnectorToolPolicy } from './tool-policy'
 
@@ -24,8 +24,12 @@ export interface SessionConnectorItem {
   globallyEnabled: boolean
   status: ConnectorStatus
   toolPolicy: ConnectorToolPolicy | null
+  toolLoading?: ToolLoadingMode
+  effectiveToolLoading?: ToolLoadingMode
   tools: string[]
   availableToolCount: number
+  runtimeToolCount?: number
+  gatewayToolCount?: number
 }
 
 export interface SessionConnectorsResponse {

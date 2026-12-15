@@ -88,4 +88,16 @@ describe('connector hub browser API', () => {
       id: 'amap', readOnly: true, disabledTools: ['delete_item'],
     })
   })
+
+  it('posts tool loading mode updates to set-tool-loading', async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(Response.json({ id: 'amap', status: 'connected' }))
+    const api = createConnectorHubApi(fetchImpl)
+
+    await api.setToolLoading('amap', 'on-demand')
+
+    expect(fetchImpl.mock.calls[0][0]).toBe('api/connector-hub/set-tool-loading')
+    expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({
+      id: 'amap', toolLoading: 'on-demand',
+    })
+  })
 })

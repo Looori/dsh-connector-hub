@@ -1,6 +1,10 @@
 import { setTimeout as delay } from 'node:timers/promises'
+import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
-import { MountManager } from '../packages/connector-hub/src/host/mounts'
+import { MountManager, supportsOnDemandToolLoading } from '../packages/connector-hub/src/host/mounts'
+
+const pkgRequire = createRequire(new URL('../packages/connector-hub/package.json', import.meta.url))
+const bundledMcpClient = await import(pkgRequire.resolve('@deepseek-ai/dsh-mcp-client'))
 
 class FakeFiber {
   state = 1
@@ -70,7 +74,7 @@ function fixture(options = {}) {
   const manager = new MountManager({
     context,
     gateway,
-    mcpClient: {},
+    mcpClient: options.mcpClient ?? {},
     now: () => new Date('2026-11-03T09:00:00.000Z'),
   })
   return { manager, context, gateway, tools, warnings, fibers, mountedConfigs }
@@ -230,6 +234,48 @@ describe('MountManager', () => {
       error: 'DSH tool registry is unavailable',
       tools: [],
     })
+  })
+
+  it('detects on-demand capability and gracefully falls back to eager on DSH 0.2.x', async () => {
+    expect(supportsOnDemandToolLoading(bundledMcpClient)).toBe(false)
+    expect(supportsOnDemandToolLoading({})).toBe(false)
+    const mockConfigCapable = {
+      Config: (input: Record<string, unknown>) => ({
+        toolLoading: input.toolLoading ?? 'eager',
+        ...input,
+      }),
+    }
+    expect(supportsOnDemandToolLoading(mockConfigCapable)).toBe(true)
+
+    const fallback = fixture({ autoStart: true, mcpClient: bundledMcpClient })
+    const onDemandAmap = { ...connector('amap'), toolLoading: 'on-demand' as const }
+    await fallback.manager.mount('amap', onDemandAmap)
+    await delay(0)
+    expect(fallback.mountedConfigs[0]).not.toHaveProperty('toolLoading')
+    expect(fallback.manager.list({ amap: onDemandAmap })[0]).toMatchObject({
+      toolLoading: 'on-demand',
+      effectiveToolLoading: 'eager',
+      onDemandSupported: false,
+    })
+
+    const supported = fixture({ autoStart: true, mcpClient: mockConfigCapable })
+    await supported.manager.mount('amap', onDemandAmap)
+    await delay(0)
+    expect(supported.mountedConfigs[0]).toMatchObject({ toolLoading: 'on-demand' })
+    expect(supported.manager.list({ amap: onDemandAmap })[0]).toMatchObject({
+      toolLoading: 'on-demand',
+      effectiveToolLoading: 'on-demand',
+      onDemandSupported: true,
+    })
+
+    await supported.manager.reconcile({ amap: connector('amap') })
+    await delay(0)
+    expect(supported.fibers[0].disposed).toBe(true)
+    expect(supported.mountedConfigs[1]).not.toHaveProperty('toolLoading')
+
+    // Prototype keys on probes map must not bleed into deriveConnectorStatus
+    const protoSnapshots = supported.manager.list({ constructor: connector('constructor') }, {})
+    expect(protoSnapshots[0].status).toBe('connecting')
   })
 })
 

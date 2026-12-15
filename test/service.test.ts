@@ -404,6 +404,95 @@ describe('ConnectorHubService API Key lifecycle', () => {
     await fixture.service.remove('amap')
     expect((await fixture.sessionStore.read()).sessions).toEqual({})
   })
+
+  it('rejects enabling on-demand when DSH runtime lacks support while allowing eager fallback reset', async () => {
+    const fixture = await startFixture()
+    await fixture.service.connectApiKey('amap', 'api-secret')
+    await expect(fixture.service.setToolLoading('amap', 'on-demand')).rejects.toMatchObject({ status: 409 })
+    await expect(fixture.service.setToolLoading('constructor', 'on-demand')).rejects.toMatchObject({ status: 404 })
+
+    // Simulate shared connectors.json created by DSH 0.3.x containing toolLoading: 'on-demand'
+    await fixture.store.update(draft => {
+      draft.connectors.amap.toolLoading = 'on-demand'
+    })
+    const list = await fixture.service.listConnectors()
+    expect(list[0]).toMatchObject({
+      toolLoading: 'on-demand',
+      effectiveToolLoading: 'eager',
+      onDemandSupported: false,
+    })
+
+    // Resetting back to 'eager' succeeds even on DSH 0.2.x
+    const reset = await fixture.service.setToolLoading('amap', 'eager')
+    expect(reset.toolLoading).toBe('eager')
+    expect((await fixture.store.read()).connectors.amap.toolLoading).toBeUndefined()
+  })
+
+  it('persists on-demand tool loading, tracks gateway-vs-runtime counts, preserves across rotations/updates, and rolls back mount failure', async () => {
+    const discovered = [
+      { name: 'get_weather', description: 'Check weather', annotations: { readOnlyHint: true } },
+      { name: 'delete_place', description: 'Delete saved place', annotations: { destructiveHint: true } },
+      { name: 'load_tools', description: 'Shadowed upstream loader name', annotations: { readOnlyHint: true } },
+    ]
+    const fixture = await startFixture({
+      discoveredTools: () => discovered,
+      mcpClient: {
+        Config: (input: Record<string, unknown>) => ({
+          toolLoading: input.toolLoading ?? 'eager',
+          ...input,
+        }),
+      },
+    })
+    await fixture.service.connectApiKey('amap', 'api-secret')
+    await fixture.service.setToolPolicy('amap', { readOnly: true, disabledTools: [] })
+
+    const onDemand = await fixture.service.setToolLoading('amap', 'on-demand')
+    expect(onDemand).toMatchObject({
+      toolLoading: 'on-demand',
+      effectiveToolLoading: 'on-demand',
+      onDemandSupported: true,
+      tools: ['mcp__amap__load_tools'],
+      runtimeToolCount: 1,
+      gatewayToolCount: 1,
+    })
+    expect((await fixture.store.read()).connectors.amap.toolLoading).toBe('on-demand')
+
+    const sessionView = await fixture.service.getSessionConnectors('sess-od')
+    expect(sessionView.connectors[0]).toMatchObject({
+      toolLoading: 'on-demand',
+      effectiveToolLoading: 'on-demand',
+      runtimeToolCount: 1,
+      gatewayToolCount: 1,
+      availableToolCount: 1,
+    })
+
+    // Key rotation and catalog updates preserve toolLoading: 'on-demand'
+    await fixture.service.connectApiKey('amap', 'rotated-secret')
+    expect((await fixture.store.read()).connectors.amap.toolLoading).toBe('on-demand')
+    fixture.catalogValue.connectors[0].remote.url = 'https://example.com/v2/mcp'
+    fixture.catalogValue.revision = '2026-12-16.1'
+    await fixture.service.refreshCatalog()
+    const applied = await fixture.service.connectApiKey('amap', undefined, { applyCatalogUpdate: true })
+    expect(applied.toolLoading).toBe('on-demand')
+    expect(applied.effectiveToolLoading).toBe('on-demand')
+
+    // Failed remount rolls back connectors.json cleanly
+    fixture.context.failMounts = true
+    await expect(fixture.service.setToolLoading('amap', 'eager')).rejects.toThrow('simulated mount failure')
+    expect((await fixture.store.read()).connectors.amap.toolLoading).toBe('on-demand')
+    fixture.context.failMounts = false
+
+    // Clearing to 'eager' removes toolLoading from disk and restores upstream load_tools visibility
+    const cleared = await fixture.service.setToolLoading('amap', 'eager')
+    expect(cleared).toMatchObject({
+      toolLoading: 'eager',
+      effectiveToolLoading: 'eager',
+      tools: ['mcp__amap__echo'],
+      runtimeToolCount: 1,
+      gatewayToolCount: 2,
+    })
+    expect((await fixture.store.read()).connectors.amap.toolLoading).toBeUndefined()
+  })
 })
 
 async function startFixture(options = {}) {
@@ -425,7 +514,7 @@ async function startFixture(options = {}) {
     getDiscoveredTools: options.discoveredTools ?? (() => []),
     clearDiscoveredTools: () => {},
   }
-  const mounts = new MountManager({ context, gateway, mcpClient: {} })
+  const mounts = new MountManager({ context, gateway, mcpClient: options.mcpClient ?? {} })
   const service = new ConnectorHubService({
     catalog: catalogService,
     store,
@@ -471,7 +560,7 @@ function fakeContext() {
       }
       fibers.push(fiber)
       if (context.failMounts) queueMicrotask(() => rejectPromise(new Error('simulated mount failure')))
-      else tools.push(`mcp__${id}__echo`)
+      else tools.push(config.toolLoading === 'on-demand' ? `mcp__${id}__load_tools` : `mcp__${id}__echo`)
       return fiber
     },
   }

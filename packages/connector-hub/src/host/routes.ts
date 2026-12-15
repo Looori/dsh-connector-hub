@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { isToolLoadingMode } from '../shared/config'
 import { isEntryPlacement } from '../shared/entry-placement'
 import { isValidSessionId } from '../shared/session-policy'
 import { validateToolPolicy } from '../shared/tool-policy'
@@ -93,6 +94,13 @@ export function registerHostRoutes(
         message => new ConnectorHubError(message),
       )
       return service.setToolPolicy(stringId(body.id), policy ?? {})
+    }),
+    route('/api/connector-hub/set-tool-loading', 'POST', async request => {
+      const body = await jsonBody(request, ['id', 'toolLoading'])
+      if (!isToolLoadingMode(body.toolLoading)) {
+        throw new ConnectorHubError('toolLoading must be "eager" or "on-demand"')
+      }
+      return service.setToolLoading(stringId(body.id), body.toolLoading)
     }),
     route('/api/connector-hub/probe', 'POST', async request => {
       const body = await jsonBody(request, ['id'])

@@ -94,6 +94,28 @@ describe('connector config parsing and migration', () => {
     expect(() => parseConnectorConfig(badTools)).toThrow('non-empty tool name')
   })
 
+  it('accepts valid toolLoading modes and rejects invalid values', () => {
+    for (const toolLoading of ['eager', 'on-demand']) {
+      const valid = configWith('amap')
+      valid.connectors.amap.toolLoading = toolLoading
+      expect(parseConnectorConfig(valid)).toEqual(valid)
+    }
+    for (const invalidMode of ['lazy', '', 42, null]) {
+      const invalid = configWith('amap')
+      invalid.connectors.amap.toolLoading = invalidMode
+      expect(() => parseConnectorConfig(invalid)).toThrow('toolLoading must be "eager" or "on-demand"')
+    }
+    for (const protoKey of ['constructor', 'prototype', '__proto__']) {
+      const invalid = emptyConnectorConfig()
+      Object.defineProperty(invalid.connectors, protoKey, {
+        value: connector('amap'),
+        enumerable: true,
+        configurable: true,
+      })
+      expect(() => parseConnectorConfig(invalid)).toThrow('invalid connector id')
+    }
+  })
+
   it('rejects malformed entries and credentials without echoing secret values', () => {
     const malformed = configWith('notion')
     malformed.connectors.notion.enabled = 'yes'

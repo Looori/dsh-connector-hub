@@ -1,4 +1,5 @@
 import type { CatalogUpdate } from '../shared/catalog'
+import type { ToolLoadingMode } from '../shared/config'
 import type { EntryPlacement } from '../shared/entry-placement'
 import type { SessionConnectorsResponse } from '../shared/session-policy'
 import type { ConnectorToolPolicy } from '../shared/tool-policy'
@@ -21,6 +22,7 @@ export interface ConnectorHubApi {
   remount(id: string): Promise<ConnectorView>
   setEnabled(id: string, enabled: boolean): Promise<ConnectorView>
   setToolPolicy(id: string, policy: ConnectorToolPolicy): Promise<ConnectorView>
+  setToolLoading(id: string, toolLoading: ToolLoadingMode): Promise<ConnectorView>
   remove(id: string): Promise<{ removed: true }>
 }
 
@@ -83,6 +85,7 @@ export function createConnectorHubApi(
       readOnly: policy.readOnly === true,
       disabledTools: policy.disabledTools ?? [],
     }),
+    setToolLoading: (id, toolLoading) => post<ConnectorView>('set-tool-loading', { id, toolLoading }),
     remove: id => post<{ removed: true }>('remove', { id }),
     getSessionConnectors: sessionId => post<SessionConnectorsResponse>('session-connectors', { sessionId }),
     setSessionConnector: (sessionId, id, enabled) =>

@@ -18,6 +18,7 @@ describe('Host routes', () => {
       ['/api/connector-hub/remount', 'POST'],
       ['/api/connector-hub/set-enabled', 'POST'],
       ['/api/connector-hub/set-tool-policy', 'POST'],
+      ['/api/connector-hub/set-tool-loading', 'POST'],
       ['/api/connector-hub/probe', 'POST'],
       ['/api/connector-hub/remove', 'POST'],
       ['/api/connector-hub/session-connectors', 'POST'],
@@ -158,6 +159,29 @@ describe('Host routes', () => {
     })
   })
 
+  it('validates set-tool-loading bodies strictly and forwards valid modes', async () => {
+    const { service, routes } = routeFixture()
+    service.setToolLoading.mockResolvedValue({ id: 'amap', toolLoading: 'on-demand' })
+    const route = routes.find(route => route.path.endsWith('/set-tool-loading'))
+
+    expect((await route.fetch(new Request('http://localhost', {
+      method: 'POST', body: JSON.stringify({ id: 'amap', toolLoading: 'lazy' }),
+    }))).status).toBe(400)
+    expect((await route.fetch(new Request('http://localhost', {
+      method: 'POST', body: JSON.stringify({ id: 'amap', toolLoading: 'on-demand', extra: true }),
+    }))).status).toBe(400)
+    expect((await route.fetch(new Request('http://localhost', {
+      method: 'POST', body: JSON.stringify({ id: 'INVALID', toolLoading: 'on-demand' }),
+    }))).status).toBe(400)
+    expect(service.setToolLoading).not.toHaveBeenCalled()
+
+    const ok = await route.fetch(new Request('http://localhost', {
+      method: 'POST', body: JSON.stringify({ id: 'amap', toolLoading: 'on-demand' }),
+    }))
+    expect(ok.status).toBe(200)
+    expect(service.setToolLoading).toHaveBeenCalledExactlyOnceWith('amap', 'on-demand')
+  })
+
   it('validates session-connectors and set-session-connector bodies strictly', async () => {
     const { service, routes } = routeFixture()
     const listRoute = routes.find(route => route.path.endsWith('/session-connectors'))
@@ -204,7 +228,7 @@ function routeFixture() {
   const service = {
     getCatalog: vi.fn(), refreshCatalog: vi.fn(), listConnectors: vi.fn(),
     connectApiKey: vi.fn(), startOAuth: vi.fn(), oauthStatus: vi.fn(), cancelOAuth: vi.fn(),
-    remount: vi.fn(), setEnabled: vi.fn(), setToolPolicy: vi.fn(), probe: vi.fn(), remove: vi.fn(),
+    remount: vi.fn(), setEnabled: vi.fn(), setToolPolicy: vi.fn(), setToolLoading: vi.fn(), probe: vi.fn(), remove: vi.fn(),
     getSessionConnectors: vi.fn(), setSessionConnector: vi.fn(),
   }
   // Capture registrations through the same effect/register boundary used in production.

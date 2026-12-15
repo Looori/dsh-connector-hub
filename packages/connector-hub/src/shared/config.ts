@@ -3,6 +3,17 @@ import { validateToolPolicy, type ConnectorToolPolicy } from './tool-policy'
 
 export const CONNECTOR_CONFIG_VERSION = 1
 export const CONNECTOR_ID_PATTERN = /^[a-z0-9-]{1,24}$/
+const FORBIDDEN_CONNECTOR_IDS = new Set(['__proto__', 'constructor', 'prototype'])
+export const TOOL_LOADING_MODES = ['eager', 'on-demand'] as const
+export type ToolLoadingMode = typeof TOOL_LOADING_MODES[number]
+
+export function isToolLoadingMode(value: unknown): value is ToolLoadingMode {
+  return value === 'eager' || value === 'on-demand'
+}
+
+export function normalizeToolLoading(value: ToolLoadingMode | undefined): ToolLoadingMode {
+  return value === 'on-demand' ? 'on-demand' : 'eager'
+}
 
 const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 const FORBIDDEN_REMOTE_HEADERS = new Set([
@@ -18,6 +29,7 @@ export interface StoredConnector {
   enabled: boolean
   addedAt: string
   toolPolicy?: ConnectorToolPolicy
+  toolLoading?: ToolLoadingMode
 }
 
 export interface ConnectorConfig {
@@ -87,7 +99,7 @@ export function parseConnectorConfig(
 
   for (const [id, connector] of Object.entries(config.connectors)) {
     const path = `config.connectors.${id}`
-    if (!CONNECTOR_ID_PATTERN.test(id)) throw invalid(`${path}: invalid connector id`)
+    if (!CONNECTOR_ID_PATTERN.test(id) || FORBIDDEN_CONNECTOR_IDS.has(id)) throw invalid(`${path}: invalid connector id`)
     if (!isRecord(connector)) throw invalid(`${path} must be an object`)
     if (typeof connector.catalogRevision !== 'string' || connector.catalogRevision.length === 0) {
       throw invalid(`${path}.catalogRevision must be a non-empty string`)
@@ -107,6 +119,9 @@ export function parseConnectorConfig(
     }
     if (connector.toolPolicy !== undefined) {
       validateToolPolicy(connector.toolPolicy, `${path}.toolPolicy`, invalid)
+    }
+    if (connector.toolLoading !== undefined && !isToolLoadingMode(connector.toolLoading)) {
+      throw invalid(`${path}.toolLoading must be "eager" or "on-demand"`)
     }
     assertNoSecrets(connector, path)
   }

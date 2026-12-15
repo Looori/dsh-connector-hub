@@ -77,11 +77,20 @@ const notion: CatalogConnector = {
 }
 
 function view(overrides: Partial<ConnectorView> = {}): ConnectorView {
+  const tools = overrides.tools ?? ['mcp__amap__maps_geo']
+  const availableTools = overrides.availableTools ?? []
+  const allowedGateway = availableTools.filter(tool => tool.allowed).length
+  const effectiveToolLoading = overrides.effectiveToolLoading ?? overrides.toolLoading ?? 'eager'
   return {
     id: 'amap', enabled: true, status: 'connected', phase: 'active', generation: 1,
-    mountedAt: '2026-11-03T08:00:00.000Z', tools: ['mcp__amap__maps_geo'], error: null, errorCode: null,
+    mountedAt: '2026-11-03T08:00:00.000Z', tools, error: null, errorCode: null,
     catalogRevision: 'test.1', addedAt: '2026-11-03T08:00:00.000Z',
-    remote: amap.remote, auth: amap.auth, toolPolicy: null, availableTools: [],
+    remote: amap.remote, auth: amap.auth, toolPolicy: null, availableTools,
+    toolLoading: 'eager', effectiveToolLoading: 'eager', onDemandSupported: false,
+    runtimeToolCount: tools.length,
+    gatewayToolCount: availableTools.length > 0
+      ? allowedGateway
+      : (effectiveToolLoading === 'eager' ? tools.length : 0),
     lastProbe: null, catalogUpdate: null,
     ...overrides,
   }
@@ -121,6 +130,7 @@ function apiFixture(
     remount: vi.fn().mockImplementation(async id => view({ id })),
     setEnabled: vi.fn().mockImplementation(async (id, enabled) => view({ id, enabled, status: enabled ? 'connected' : 'disabled' })),
     setToolPolicy: vi.fn().mockImplementation(async (id, toolPolicy) => view({ id, toolPolicy })),
+    setToolLoading: vi.fn().mockImplementation(async (id, toolLoading) => view({ id, toolLoading })),
     remove: vi.fn().mockResolvedValue({ removed: true }),
   }
   return api
@@ -663,6 +673,108 @@ describe('connector hub browser UI', () => {
     const row = screen.getByTestId('mine-row-amap')
     expect(within(row).getByText(zh.readOnlyBadge)).toBeTruthy()
     expect(within(row).getByText('已拦截 2 个工具')).toBeTruthy()
+  })
+
+  it('toggles on-demand tool loading, shows accurate gateway-vs-runtime counts, and surfaces 0.2.x fallback', async () => {
+    const initial = view({
+      onDemandSupported: true,
+      availableTools: [
+        {
+          name: 'delete_place', publicName: 'mcp__amap__delete_place', description: 'Delete saved place',
+          readOnly: false, reason: 'annotation-destructive', allowed: false, blockedBy: 'read-only',
+        },
+        {
+          name: 'maps_geo', publicName: 'mcp__amap__maps_geo', description: 'Geocode address',
+          readOnly: true, reason: 'name-read-only', allowed: true, blockedBy: null,
+        },
+        {
+          name: 'maps_weather', publicName: 'mcp__amap__maps_weather', description: 'Query weather',
+          readOnly: true, reason: 'name-read-only', allowed: true, blockedBy: null,
+        },
+      ],
+      toolPolicy: { readOnly: true },
+      tools: ['mcp__amap__maps_geo', 'mcp__amap__maps_weather'],
+    })
+    const onDemandSaved = view({
+      onDemandSupported: true,
+      toolLoading: 'on-demand',
+      effectiveToolLoading: 'on-demand',
+      toolPolicy: { readOnly: true },
+      tools: ['mcp__amap__load_tools'],
+      runtimeToolCount: 1,
+      gatewayToolCount: 2,
+      availableTools: initial.availableTools,
+    })
+    const api = apiFixture([initial])
+    vi.mocked(api.listConnectors).mockResolvedValueOnce([initial]).mockResolvedValue([onDemandSaved])
+    renderHub(api)
+    await screen.findByTestId('mine-row-amap')
+
+    await openActions()
+    await userEvent.click(screen.getByRole('menuitem', { name: '工具权限' }))
+    const dialog = screen.getByRole('dialog', { name: '工具权限' })
+    const onDemandSwitch = within(dialog).getByRole('switch', { name: zh.onDemandToggle })
+    expect(onDemandSwitch).toHaveProperty('disabled', false)
+    await userEvent.click(onDemandSwitch)
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存并生效' }))
+
+    await waitFor(() => expect(api.setToolLoading).toHaveBeenCalledWith('amap', 'on-demand'))
+    expect(api.setToolPolicy).not.toHaveBeenCalled()
+    expect(await screen.findByText(zh.toolPermissionsSaved)).toBeTruthy()
+    const row = screen.getByTestId('mine-row-amap')
+    expect(within(row).getByText(zh.onDemandBadge)).toBeTruthy()
+
+    await userEvent.click(within(row).getByText('高德地图'))
+    expect(within(row).getByTestId('tool-counts-amap').textContent).toBe('运行时已注册 1 个 · 网关可用 2/3 个')
+    expect(within(row).getByText('mcp__amap__load_tools')).toBeTruthy()
+    expect(within(row).getByText('mcp__amap__maps_geo')).toBeTruthy()
+
+    // Now test 0.2.x fallback UI: configured on-demand on <0.3.0 shows fallback badge and allows turning off
+    cleanup()
+    const fallbackView = view({
+      onDemandSupported: false,
+      toolLoading: 'on-demand',
+      effectiveToolLoading: 'eager',
+      tools: ['mcp__amap__maps_geo'],
+    })
+    const fallbackApi = apiFixture([fallbackView])
+    renderHub(fallbackApi)
+    const fallbackRow = await screen.findByTestId('mine-row-amap')
+    expect(within(fallbackRow).getByText(zh.onDemandFallbackBadge)).toBeTruthy()
+    await openActions()
+    await userEvent.click(screen.getByRole('menuitem', { name: '工具权限' }))
+    const fallbackDialog = screen.getByRole('dialog', { name: '工具权限' })
+    const resetSwitch = within(fallbackDialog).getByRole('switch', { name: zh.onDemandToggle })
+    expect(resetSwitch).toHaveProperty('disabled', false)
+    await userEvent.click(resetSwitch)
+    await userEvent.click(within(fallbackDialog).getByRole('button', { name: '保存并生效' }))
+    await waitFor(() => expect(fallbackApi.setToolLoading).toHaveBeenCalledWith('amap', 'eager'))
+  })
+
+  it('tracks committed toolPolicy on partial failure so retrying only submits toolLoading', async () => {
+    const initial = view({ onDemandSupported: true })
+    const api = apiFixture([initial])
+    vi.mocked(api.setToolLoading)
+      .mockRejectedValueOnce(new Error('remount failed'))
+      .mockResolvedValue(view({ onDemandSupported: true, toolLoading: 'on-demand', effectiveToolLoading: 'on-demand' }))
+    renderHub(api)
+    await screen.findByTestId('mine-row-amap')
+
+    await openActions()
+    await userEvent.click(screen.getByRole('menuitem', { name: '工具权限' }))
+    const dialog = screen.getByRole('dialog', { name: '工具权限' })
+    await userEvent.click(within(dialog).getByRole('switch', { name: zh.readOnlyGuardrail }))
+    await userEvent.click(within(dialog).getByRole('switch', { name: zh.onDemandToggle }))
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存并生效' }))
+
+    expect(await within(dialog).findByRole('alert')).toHaveProperty('textContent', 'remount failed')
+    expect(api.setToolPolicy).toHaveBeenCalledTimes(1)
+    expect(api.setToolLoading).toHaveBeenCalledTimes(1)
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存并生效' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.setToolPolicy).toHaveBeenCalledTimes(1)
+    expect(api.setToolLoading).toHaveBeenCalledTimes(2)
   })
 
   it('ignores a stale background probe that settles after OAuth reauthorization completes', async () => {

@@ -52,7 +52,7 @@ GitHub uses device authorization and shows a one-time code in the authorization 
 
 Enter the raw credential shown by the provider. For services that require Bearer authentication, the gateway adds the prefix and avoids duplicating it if already present.
 
-Connected tools are mounted at the profile root and become available to sessions in that profile. From the conversation composer bar, you can toggle connected connectors on or off per session (persisted across restarts, inherited by subagents, and enforced via `agent.ctx.tools.restrict()` + `guard()`). You can also probe, remount, configure **Tool permissions** (gateway-level read-only guardrails and per-tool allow/disable controls), disable, re-enable, replace credentials, or remove a connector from **Yours**.
+Connected tools are mounted at the profile root and become available to sessions in that profile. From the conversation composer bar, you can toggle connected connectors on or off per session (persisted across restarts, inherited by subagents, and enforced via `agent.ctx.tools.restrict()` + `guard()`). You can also probe, remount, configure **Tool permissions** (gateway-level read-only guardrails, per-tool allow/disable controls, and per-connector **On-demand tool loading** via `load_tools` on DSH `>=0.3.0` with automatic eager fallback on `0.2.x`), disable, re-enable, replace credentials, or remove a connector from **Yours**.
 
 ## Credential storage and network behavior
 

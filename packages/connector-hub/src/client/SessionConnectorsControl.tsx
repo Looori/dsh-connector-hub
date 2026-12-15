@@ -170,11 +170,18 @@ export function SessionConnectorsControl({
                 {state.connectors.map(item => {
                   const catalogItem = catalog?.catalog.connectors.find(c => c.id === item.id)
                   const name = catalogItem ? resolveText(catalogItem.name) : item.id
+                  const runtimeCount = item.runtimeToolCount ?? item.tools.length
+                  const gatewayCount = item.gatewayToolCount ?? item.availableToolCount
+                  const isOnDemand = item.effectiveToolLoading === 'on-demand'
                   const toolCountLabel = !item.globallyEnabled
                     ? t('sessionConnectorGloballyDisabled')
-                    : item.availableToolCount === 1
-                      ? t('sessionConnectorToolOne')
-                      : t('sessionConnectorToolsCount').replace('{count}', String(item.availableToolCount))
+                    : isOnDemand
+                      ? t(gatewayCount === 1 ? 'sessionConnectorOnDemandOne' : 'sessionConnectorOnDemandCount')
+                        .replace('{gateway}', String(gatewayCount))
+                        .replace('{runtime}', String(runtimeCount))
+                      : gatewayCount === 1
+                        ? t('sessionConnectorToolOne')
+                        : t('sessionConnectorToolsCount').replace('{count}', String(gatewayCount))
                   return (
                     <div
                       key={item.id}
@@ -186,6 +193,7 @@ export function SessionConnectorsControl({
                         <div style={styles.rowTitle}>
                           <strong>{name}</strong>
                           <ConnectorStatusTag status={item.status} t={t} />
+                          {isOnDemand && <Tag tone="info">{t('onDemandBadge')}</Tag>}
                           {item.toolPolicy?.readOnly && <Tag tone="info">{t('readOnlyBadge')}</Tag>}
                         </div>
                         <div style={sharedUiStyles.hint}>{toolCountLabel}</div>
