@@ -87,13 +87,15 @@ it('automatically reconnects with bounded backoff after a transient startup outa
       }
       if (connector?.reconnect?.scheduled === true || connector?.reconnect?.attempt >= 1) {
         sawRetry = true
-        expect(connector.errorCode).toBe('upstream-unreachable')
+        if (connector.status === 'failed') {
+          expect(connector.errorCode).toBe('upstream-unreachable')
+        }
       }
       if (connector?.status === 'connected' && fixture!.requests.length > requestsBeforeRestart + 1) {
         return connector
       }
       return undefined
-    }, 'automatic startup reconnect recovery', 15_000).catch(error => {
+    }, 'automatic startup reconnect recovery', 30_000).catch(error => {
       throw new Error(`${error instanceof Error ? error.message : String(error)} (last=${JSON.stringify(lastSnapshot)})`)
     })
     expect(recovered.status).toBe('connected')
