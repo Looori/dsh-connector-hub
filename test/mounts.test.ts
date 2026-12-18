@@ -70,12 +70,16 @@ function fixture(options = {}) {
       url: `http://127.0.0.1:43210/c/${id}/mcp`,
       headers: { 'X-Connector-Hub-Key': 'in-memory-hub-key' },
     }),
+    errorSeq: options.gatewayErrorSeq,
+    lastError: options.gatewayLastError,
   }
   const manager = new MountManager({
     context,
     gateway,
     mcpClient: options.mcpClient ?? {},
-    now: () => new Date('2026-11-03T09:00:00.000Z'),
+    now: options.now ?? (() => new Date('2026-11-03T09:00:00.000Z')),
+    shouldRetry: options.shouldRetry,
+    retryPolicy: options.retryPolicy,
   })
   return { manager, context, gateway, tools, warnings, fibers, mountedConfigs }
 }
@@ -276,6 +280,236 @@ describe('MountManager', () => {
     // Prototype keys on probes map must not bleed into deriveConnectorStatus
     const protoSnapshots = supported.manager.list({ constructor: connector('constructor') }, {})
     expect(protoSnapshots[0].status).toBe('connecting')
+  })
+
+  it('reconnects automatically with bounded backoff after transient startup failures', async () => {
+    let clock = Date.parse('2026-12-19T00:00:00.000Z')
+    const { manager, fibers } = fixture({
+      now: () => new Date(clock),
+      retryPolicy: { maxAttempts: 3, baseDelayMs: 20, maxDelayMs: 80, jitterRatio: 0 },
+    })
+    const connectors = { amap: connector('amap') }
+    await manager.reconcile(connectors)
+    fibers[0].fail(new Error('fetch failed: connect ECONNREFUSED 127.0.0.1:4444'))
+    await delay(0)
+
+    const scheduled = manager.list(connectors)[0]
+    expect(scheduled).toMatchObject({
+      status: 'failed',
+      errorCode: 'upstream-unreachable',
+      reconnect: {
+        attempt: 1,
+        maxAttempts: 3,
+        nextRetryAt: new Date(clock + 20).toISOString(),
+        scheduled: true,
+        exhausted: false,
+      },
+    })
+
+    await waitFor(() => fibers.length === 2)
+    expect(fibers[0].disposed).toBe(true)
+    clock += 20
+    fibers[1].fail(new Error('Error POSTing to endpoint (HTTP 503): Service Unavailable'))
+    await delay(0)
+    expect(manager.list(connectors)[0].reconnect).toMatchObject({
+      attempt: 2,
+      maxAttempts: 3,
+      nextRetryAt: new Date(clock + 40).toISOString(),
+      scheduled: true,
+      exhausted: false,
+    })
+
+    await waitFor(() => fibers.length === 3)
+    fibers[2].succeed(['maps_geo'])
+    await delay(0)
+    expect(manager.list(connectors)[0]).toMatchObject({
+      status: 'connected',
+      error: null,
+      errorCode: null,
+      reconnect: null,
+      tools: ['mcp__amap__maps_geo'],
+    })
+    await manager.dispose()
+  })
+
+  it('stops retrying once maxAttempts is exhausted', async () => {
+    const { manager, fibers } = fixture({
+      retryPolicy: { maxAttempts: 2, baseDelayMs: 10, maxDelayMs: 20, jitterRatio: 0 },
+    })
+    const connectors = { amap: connector('amap') }
+    await manager.reconcile(connectors)
+    fibers[0].fail(new Error('ETIMEDOUT'))
+    await waitFor(() => fibers.length === 2)
+    fibers[1].fail(new Error('ETIMEDOUT'))
+    await waitFor(() => fibers.length === 3)
+    fibers[2].fail(new Error('ETIMEDOUT'))
+    await delay(40)
+
+    expect(fibers).toHaveLength(3)
+    expect(manager.list(connectors)[0]).toMatchObject({
+      status: 'failed',
+      errorCode: 'upstream-timeout',
+      reconnect: {
+        attempt: 2,
+        maxAttempts: 2,
+        nextRetryAt: null,
+        scheduled: false,
+        exhausted: true,
+      },
+    })
+    await manager.dispose()
+  })
+
+  it('never schedules retries for non-retryable failures, manual remounts, or suppressed connectors', async () => {
+    let allowRetry = false
+    const { manager, fibers } = fixture({
+      shouldRetry: () => allowRetry,
+      retryPolicy: { maxAttempts: 2, baseDelayMs: 10, maxDelayMs: 20, jitterRatio: 0 },
+    })
+    const connectors = { amap: connector('amap'), baidu: connector('baidu') }
+    await manager.reconcile(connectors)
+    fibers[0].fail(new Error('fetch failed: ECONNREFUSED'))
+    fibers[1].fail(new Error('Error POSTing to endpoint (HTTP 401): Unauthorized'))
+    await delay(40)
+    expect(fibers).toHaveLength(2)
+    expect(manager.list(connectors)[0].reconnect).toBeNull()
+    expect(manager.list(connectors)[1]).toMatchObject({ errorCode: 'upstream-auth-failed', reconnect: null })
+
+    allowRetry = true
+    const remount = manager.remount('amap', connectors.amap)
+    await waitFor(() => fibers.length === 3)
+    fibers[2].fail(new Error('fetch failed: ECONNREFUSED'))
+    await remount
+    await delay(40)
+    expect(fibers).toHaveLength(3)
+    expect(manager.list(connectors)[0].reconnect).toBeNull()
+    await manager.dispose()
+  })
+
+  it('cancels pending reconnect timers on cancelRetry, unmount, and dispose', async () => {
+    const { manager, fibers } = fixture({
+      retryPolicy: { maxAttempts: 3, baseDelayMs: 25, maxDelayMs: 50, jitterRatio: 0 },
+    })
+    const connectors = { amap: connector('amap') }
+    await manager.reconcile(connectors)
+    fibers[0].fail(new Error('fetch failed: ECONNRESET'))
+    await delay(0)
+    expect(manager.list(connectors)[0].reconnect?.scheduled).toBe(true)
+
+    manager.cancelRetry('amap')
+    expect(manager.list(connectors)[0].reconnect).toBeNull()
+    await delay(50)
+    expect(fibers).toHaveLength(1)
+
+    await manager.reconcile({ amap: { ...connectors.amap, remote: { type: 'streamable-http', url: 'https://example.com/v2/mcp' } } })
+    await waitFor(() => fibers.length === 2)
+    fibers[1].fail(new Error('fetch failed: ECONNRESET'))
+    await delay(0)
+    await manager.dispose()
+    await delay(50)
+    expect(fibers).toHaveLength(2)
+  })
+
+  it('validates retryPolicy bounds and masks errors when reauth is required', () => {
+    expect(() => fixture({ retryPolicy: { maxAttempts: -1 } })).toThrow(RangeError)
+    expect(() => fixture({ retryPolicy: { baseDelayMs: 0 } })).toThrow(RangeError)
+    expect(() => fixture({ retryPolicy: { baseDelayMs: 50, maxDelayMs: 10 } })).toThrow(RangeError)
+    expect(() => fixture({ retryPolicy: { jitterRatio: 0.9 } })).toThrow(RangeError)
+
+    const { manager } = fixture()
+    const snapshot = manager.list({ amap: connector('amap') }, {}, new Set(['amap']))[0]
+    expect(snapshot).toMatchObject({
+      status: 'reauth-required',
+      error: null,
+      errorCode: 'oauth-reauth-required',
+      reconnect: null,
+    })
+  })
+
+  it('recovers gateway-observed error codes when SDK version negotiation strips the body', async () => {
+    const fresh = fixture({
+      now: () => new Date('2026-12-19T00:00:00.000Z'),
+      retryPolicy: { maxAttempts: 2, baseDelayMs: 10, maxDelayMs: 20, jitterRatio: 0 },
+      gatewayLastError: () => ({
+        code: 'credential-missing',
+        summary: 'Connector credential is missing',
+        updatedAt: '2026-12-19T00:00:00.010Z',
+      }),
+    })
+    await fresh.manager.reconcile({ amap: connector('amap') })
+    fresh.fibers[0].fail(new Error('Version negotiation failed: the server requires authorization (HTTP 401)'))
+    await delay(30)
+    expect(fresh.fibers).toHaveLength(1)
+    expect(fresh.manager.list({ amap: connector('amap') })[0]).toMatchObject({
+      status: 'failed',
+      errorCode: 'credential-missing',
+      error: 'Connector credential is missing',
+      reconnect: null,
+    })
+
+    const stale = fixture({
+      now: () => new Date('2026-12-19T00:01:00.000Z'),
+      gatewayLastError: () => ({
+        code: 'credential-missing',
+        summary: 'Old stale error',
+        updatedAt: '2026-12-19T00:00:00.000Z',
+      }),
+    })
+    await stale.manager.reconcile({ amap: connector('amap') })
+    stale.fibers[0].fail(new Error('Version negotiation failed: the server requires authorization (HTTP 401)'))
+    await delay(0)
+    expect(stale.manager.list({ amap: connector('amap') })[0]).toMatchObject({
+      status: 'failed',
+      errorCode: 'upstream-auth-failed',
+    })
+
+    // Authoritative non-retryable gateway error (e.g. HTTP 404/TLS/tool-policy 502) blocks body spoofing.
+    const spoofed = fixture({
+      retryPolicy: { maxAttempts: 2, baseDelayMs: 10, maxDelayMs: 20, jitterRatio: 0 },
+      gatewayErrorSeq: () => 5,
+      gatewayLastError: () => ({
+        seq: 6,
+        code: null,
+        retryable: false,
+        summary: 'Upstream returned HTTP 404',
+        updatedAt: '2026-12-19T00:00:00.000Z',
+      }),
+    })
+    await spoofed.manager.reconcile({ amap: connector('amap') })
+    spoofed.fibers[0].fail(new Error('Error POSTing to endpoint (HTTP 503): ECONNREFUSED serverName "amap" is already in use'))
+    await delay(30)
+    expect(spoofed.fibers).toHaveLength(1)
+    expect(spoofed.manager.list({ amap: connector('amap') })[0]).toMatchObject({
+      status: 'failed',
+      errorCode: null,
+      reconnect: null,
+    })
+
+    // Stale gateway error with seq <= startErrorSeq is ignored even with matching timestamp.
+    const staleSeq = fixture({
+      now: () => new Date('2026-12-19T00:00:00.000Z'),
+      gatewayErrorSeq: () => 10,
+      gatewayLastError: () => ({
+        seq: 10,
+        code: 'upstream-unreachable',
+        retryable: true,
+        summary: 'Stale error from prior mount',
+        updatedAt: '2026-12-19T00:00:00.000Z',
+      }),
+    })
+    await staleSeq.manager.reconcile({ amap: connector('amap') })
+    staleSeq.fibers[0].fail(new Error('Error POSTing to endpoint (HTTP 401): Unauthorized'))
+    await delay(0)
+    expect(staleSeq.manager.list({ amap: connector('amap') })[0]).toMatchObject({
+      status: 'failed',
+      errorCode: 'upstream-auth-failed',
+      reconnect: null,
+    })
+
+    await fresh.manager.dispose()
+    await stale.manager.dispose()
+    await spoofed.manager.dispose()
+    await staleSeq.manager.dispose()
   })
 })
 

@@ -13,6 +13,7 @@ import {
   type StoredOAuthTokens,
 } from '@modelcontextprotocol/client'
 import type { StoredConnector } from '../shared/config'
+import type { ConnectorErrorCode } from '../shared/status'
 import { extractOAuthAccount, type OAuthAccount } from './oauth-account'
 import { safeErrorMessage } from './redact'
 import type { OAuthSecret } from './secrets'
@@ -143,7 +144,7 @@ export class OAuthManager {
       abort.abort()
       await closeServer(server)
       if (isAddressInUse(error) && config.portPolicy === 'fixed') {
-        throw new OAuthFlowError(`Fixed OAuth callback port ${config.fixedPort} is already in use`, 409)
+        throw new OAuthFlowError(`Fixed OAuth callback port ${config.fixedPort} is already in use`, 409, 'oauth-port-conflict')
       }
       throw error
     }
@@ -437,7 +438,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export class OAuthFlowError extends Error {
-  constructor(message: string, readonly status = 400) {
+  constructor(message: string, readonly status = 400, readonly code?: ConnectorErrorCode) {
     super(message)
     this.name = 'OAuthFlowError'
   }

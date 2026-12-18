@@ -2,6 +2,7 @@ import type { CatalogUpdate } from '../shared/catalog'
 import type { ToolLoadingMode } from '../shared/config'
 import type { EntryPlacement } from '../shared/entry-placement'
 import type { SessionConnectorsResponse } from '../shared/session-policy'
+import { isConnectorErrorCode, type ConnectorErrorCode } from '../shared/status'
 import type { ConnectorToolPolicy } from '../shared/tool-policy'
 import type { CatalogResult } from '../host/catalog'
 import type { OAuthAttemptView, OAuthStartResult } from '../host/oauth'
@@ -37,7 +38,7 @@ export interface SessionConnectorsApi {
 }
 
 export class ConnectorHubApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly errorCode: ConnectorErrorCode | null = null) {
     super(message)
     this.name = 'ConnectorHubApiError'
   }
@@ -54,7 +55,10 @@ export function createConnectorHubApi(
       const message = isRecord(body) && typeof body.error === 'string'
         ? body.error
         : `HTTP ${response.status}`
-      throw new ConnectorHubApiError(message, response.status)
+      const errorCode = isRecord(body) && isConnectorErrorCode(body.errorCode)
+        ? body.errorCode
+        : null
+      throw new ConnectorHubApiError(message, response.status, errorCode)
     }
     return body as T
   }

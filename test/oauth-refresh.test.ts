@@ -7,8 +7,11 @@ import { MountManager } from '../packages/connector-hub/src/host/mounts'
 import { extractOAuthAccount, maskAccountName } from '../packages/connector-hub/src/host/oauth-account'
 import {
   OAuthReauthorizationError,
+  OAuthRefreshPermanentError,
+  OAuthRefreshTransientError,
   OAuthTokenRefresher,
 } from '../packages/connector-hub/src/host/oauth-refresh'
+import { redactSensitiveText, safeErrorMessage } from '../packages/connector-hub/src/host/redact'
 import { MemorySecretStore } from '../packages/connector-hub/src/host/secrets'
 import { ConnectorHubService } from '../packages/connector-hub/src/host/service'
 import { ConnectorStore } from '../packages/connector-hub/src/host/store'
@@ -97,6 +100,157 @@ describe('OAuth token refresh', () => {
     expect((await secrets.read('notion'))).toMatchObject({
       tokens: { access_token: 'access-1', refresh_token: 'refresh-1' },
     })
+  })
+
+  it('records sanitized diagnostics for transient refresh failures and clears them on recovery', async () => {
+    const server = await startOAuthFixtureServer()
+    const home = await temporaryHome()
+    cleanups.push(() => server.close())
+    const secrets = new MemorySecretStore()
+    await secrets.write('notion', secret({ expiresAt: NOW + 60_000 }))
+    let failRefresh = true
+    const refresher = new OAuthTokenRefresher({
+      secrets,
+      dshHome: home,
+      now: () => new Date(NOW),
+      fetchImpl: async (input, init) => {
+        const url = String(input instanceof Request ? input.url : input)
+        if (failRefresh && url.endsWith('/token')) {
+          return new Response('upstream outage Bearer leaked-secret', { status: 503, statusText: 'Service Unavailable' })
+        }
+        return globalThis.fetch(input, init)
+      },
+    })
+    const gateway = await CredentialGateway.start({
+      getConnector: () => connector(server.origin),
+      secrets,
+      oauthRefresher: refresher,
+    })
+    cleanups.push(() => gateway.close())
+
+    const failed = await refresher.validSecret('notion', connector(server.origin)).catch(value => value)
+    expect(failed).toBeInstanceOf(OAuthRefreshTransientError)
+    expect(failed.message).toContain('OAuth token refresh failed')
+    expect(failed.message).not.toContain('leaked-secret')
+    expect(refresher.lastError('notion')).toMatchObject({
+      code: 'oauth-refresh-failed',
+      updatedAt: new Date(NOW).toISOString(),
+    })
+
+    const endpoint = gateway.endpoint('notion')
+    const gwResp = await fetch(endpoint.url, { method: 'POST', headers: endpoint.headers, body: '{}' })
+    expect(gwResp.status).toBe(502)
+    const gwBody = await gwResp.json()
+    expect(gwBody).toMatchObject({ ok: false, errorCode: 'oauth-refresh-failed' })
+    expect(JSON.stringify(gwBody)).not.toContain('leaked-secret')
+
+    failRefresh = false
+    const recovered = await refresher.validSecret('notion', connector(server.origin))
+    expect(recovered.tokens.access_token).toBe('access-1')
+    expect(refresher.lastError('notion')).toBeNull()
+
+    await secrets.delete('notion')
+    const missingResp = await fetch(endpoint.url, { method: 'POST', headers: endpoint.headers, body: '{}' })
+    expect(missingResp.status).toBe(401)
+    expect(await missingResp.json()).toMatchObject({ ok: false, errorCode: 'credential-missing' })
+  })
+
+  it('strips raw OAuth error bodies, redacts credential shapes, and fails closed on permanent/TLS/storage errors', async () => {
+    // Redaction & error.code preservation checks.
+    const leaked = redactSensitiveText(
+      '("refresh_token=rft_live_123") Basic dXNlcjpwYXNz \\"clientSecret\\":\\"sec_999\\" X-API-Key: api_888 Raw body: {"echo":"secret_abc"}',
+    )
+    expect(leaked).not.toContain('rft_live_123')
+    expect(leaked).not.toContain('dXNlcjpwYXNz')
+    expect(leaked).not.toContain('sec_999')
+    expect(leaked).not.toContain('api_888')
+    expect(leaked).not.toContain('secret_abc')
+    const straddlingSecret = 'tok_STRADDLING_PREFIX_999999999999'
+    const truncatedSafe = safeErrorMessage(new Error(`${'x'.repeat(290)}${straddlingSecret}`), 300, [straddlingSecret])
+    expect(truncatedSafe).not.toContain('tok_STRADDLING')
+    expect(truncatedSafe).toContain('REDACTED')
+    const codedError = new TypeError('fetch failed', {
+      cause: Object.assign(new Error('self-signed certificate'), { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' }),
+    })
+    expect(safeErrorMessage(codedError)).toContain('DEPTH_ZERO_SELF_SIGNED_CERT')
+
+    const server = await startOAuthFixtureServer()
+    const home = await temporaryHome()
+    cleanups.push(() => server.close())
+    const secrets = new MemorySecretStore()
+    await secrets.write('notion', secret({ expiresAt: NOW + 60_000 }))
+
+    // 1. Non-JSON HTTP 503 with echoed secret in Raw body must strip Raw body and omit cause.
+    const rawBodyRefresher = new OAuthTokenRefresher({
+      secrets,
+      dshHome: home,
+      now: () => new Date(NOW),
+      fetchImpl: async (input, init) => {
+        const url = String(input instanceof Request ? input.url : input)
+        if (url.endsWith('/token')) {
+          return new Response('debug refresh_token=refresh-0 echoed-secret-xyz', { status: 503 })
+        }
+        return globalThis.fetch(input, init)
+      },
+    })
+    const transientErr = await rawBodyRefresher.validSecret('notion', connector(server.origin)).catch(v => v)
+    expect(transientErr).toBeInstanceOf(OAuthRefreshTransientError)
+    expect(transientErr.cause).toBeUndefined()
+    expect(transientErr.message).not.toContain('refresh-0')
+    expect(transientErr.message).not.toContain('echoed-secret-xyz')
+
+    // 2. Permanent OAuthError (even with "HTTP 503" inside error_description) throws Permanent.
+    const permRefresher = new OAuthTokenRefresher({
+      secrets,
+      dshHome: home,
+      now: () => new Date(NOW),
+      fetchImpl: async (input, init) => {
+        const url = String(input instanceof Request ? input.url : input)
+        if (url.endsWith('/token')) {
+          return Response.json({ error: 'invalid_client', error_description: 'Upstream returned HTTP 503' }, { status: 401 })
+        }
+        return globalThis.fetch(input, init)
+      },
+    })
+    const permErr = await permRefresher.validSecret('notion', connector(server.origin)).catch(v => v)
+    expect(permErr).toBeInstanceOf(OAuthRefreshPermanentError)
+    expect(permErr.message).toBe('OAuth token refresh failed: invalid_client')
+
+    // 3. TLS certificate failure during refresh throws Permanent, not Transient.
+    const tlsRefresher = new OAuthTokenRefresher({
+      secrets,
+      dshHome: home,
+      now: () => new Date(NOW),
+      fetchImpl: async input => {
+        const url = String(input instanceof Request ? input.url : input)
+        if (url.endsWith('/token')) throw codedError
+        return globalThis.fetch(input)
+      },
+    })
+    const tlsErr = await tlsRefresher.validSecret('notion', connector(server.origin)).catch(v => v)
+    expect(tlsErr).toBeInstanceOf(OAuthRefreshPermanentError)
+
+    // 4. Post-rotation keychain write failure must never throw Transient (avoid stale refresh token reuse).
+    const failingWriteSecrets: MemorySecretStore = new MemorySecretStore()
+    await failingWriteSecrets.write('notion', secret({ expiresAt: NOW + 60_000 }))
+    const origWrite = failingWriteSecrets.write.bind(failingWriteSecrets)
+    failingWriteSecrets.write = async () => { throw new Error('keychain locked') }
+    const storageRefresher = new OAuthTokenRefresher({
+      secrets: failingWriteSecrets,
+      dshHome: home,
+      now: () => new Date(NOW),
+    })
+    const storageErr = await storageRefresher.validSecret('notion', connector(server.origin)).catch(v => v)
+    expect(storageErr).toBeInstanceOf(OAuthRefreshPermanentError)
+    expect(storageErr.message).toContain('OAuth token storage failed')
+    expect(storageRefresher.lastError('notion')?.code).toBe('credential-missing')
+
+    // 5. Healthy cross-process rotated token clears stale oauth-refresh-failed.
+    expect(rawBodyRefresher.lastError('notion')?.code).toBe('oauth-refresh-failed')
+    await origWrite('notion', secret({ expiresAt: NOW + 60 * 60_000 }))
+    await secrets.write('notion', secret({ expiresAt: NOW + 60 * 60_000 }))
+    await rawBodyRefresher.validSecret('notion', connector(server.origin))
+    expect(rawBodyRefresher.lastError('notion')).toBeNull()
   })
 
   it('uses a shared file lock so concurrent refreshers issue only one refresh request', async () => {

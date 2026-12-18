@@ -4,6 +4,10 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { StoredConnector } from '../shared/config'
 import {
+  classifyConnectorError,
+  type ConnectorErrorCode,
+} from '../shared/status'
+import {
   evaluateToolPolicy,
   extractToolAnnotations,
   hasActiveToolPolicy,
@@ -12,7 +16,12 @@ import {
   type ToolBlockReason,
   type UpstreamToolSummary,
 } from '../shared/tool-policy'
-import { OAuthReauthorizationError, type OAuthTokenRefresher } from './oauth-refresh'
+import {
+  OAuthReauthorizationError,
+  OAuthRefreshPermanentError,
+  OAuthRefreshTransientError,
+  type OAuthTokenRefresher,
+} from './oauth-refresh'
 import type { ApiKeySecret, OAuthSecret, SecretStore } from './secrets'
 import { redactSensitiveText, safeErrorMessage } from './redact'
 
@@ -49,6 +58,7 @@ export interface CredentialGatewayOptions {
   fetchImpl?: typeof globalThis.fetch
   oauthRefresher?: OAuthTokenRefresher
   onToolsDiscovered?: (id: string, tools: UpstreamToolSummary[]) => void
+  now?: () => Date
 }
 
 interface ParsedPostRequest {
@@ -59,6 +69,14 @@ interface ParsedPostRequest {
   toolsListRequests: Map<string, boolean>
 }
 
+export interface GatewayErrorRecord {
+  seq: number
+  code: ConnectorErrorCode | null
+  retryable: boolean
+  summary: string
+  updatedAt: string
+}
+
 export class CredentialGateway {
   readonly hubKey: string
   private readonly getConnector: CredentialGatewayOptions['getConnector']
@@ -66,7 +84,10 @@ export class CredentialGateway {
   private readonly fetchImpl: typeof globalThis.fetch
   private readonly oauthRefresher?: OAuthTokenRefresher
   private readonly onToolsDiscovered?: CredentialGatewayOptions['onToolsDiscovered']
+  private readonly now: () => Date
   private readonly discoveredTools = new Map<string, Map<string, UpstreamToolSummary>>()
+  private readonly lastErrors = new Map<string, GatewayErrorRecord>()
+  private errorSequence = 0
   private readonly server: Server
   private gatewayOrigin: string | undefined
 
@@ -76,6 +97,7 @@ export class CredentialGateway {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch
     this.oauthRefresher = options.oauthRefresher
     this.onToolsDiscovered = options.onToolsDiscovered
+    this.now = options.now ?? (() => new Date())
     this.hubKey = options.hubKey ?? randomBytes(32).toString('base64url')
     this.server = createServer((request, response) => {
       void this.handle(request, response)
@@ -118,6 +140,25 @@ export class CredentialGateway {
     this.discoveredTools.delete(id)
   }
 
+  errorSeq(): number {
+    return this.errorSequence
+  }
+
+  lastError(id: string): GatewayErrorRecord | null {
+    const entry = this.lastErrors.get(id)
+    return entry ? { ...entry } : null
+  }
+
+  clearLastError(id: string): void {
+    this.lastErrors.delete(id)
+  }
+
+  pruneErrors(activeIds: ReadonlySet<string>): void {
+    for (const id of [...this.lastErrors.keys()]) {
+      if (!activeIds.has(id)) this.lastErrors.delete(id)
+    }
+  }
+
   async close(): Promise<void> {
     if (!this.server.listening) return
     const closed = new Promise<void>((resolve, reject) => {
@@ -129,6 +170,8 @@ export class CredentialGateway {
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const abort = new AbortController()
+    let routeId: string | undefined
+    const activeSecrets: Array<string | undefined> = [this.hubKey]
     const abortOnDisconnect = () => {
       if (!response.writableFinished) abort.abort()
     }
@@ -139,6 +182,7 @@ export class CredentialGateway {
       if (!this.authorized(request.headers[GATEWAY_HEADER.toLowerCase()])) {
         throw new GatewayHttpError(403, 'Invalid gateway key')
       }
+      routeId = route.id
 
       const method = request.method ?? 'GET'
       if (!['POST', 'GET', 'DELETE'].includes(method)) throw new GatewayHttpError(405, 'Method not allowed')
@@ -195,7 +239,7 @@ export class CredentialGateway {
         headers.set('content-type', 'application/json')
       }
 
-      const credential = await this.injectCredential(route.id, connector, upstream, headers)
+      const credential = await this.injectCredential(route.id, connector, upstream, headers, activeSecrets)
 
       let upstreamResponse = await this.fetchImpl(upstream, {
         method,
@@ -206,6 +250,7 @@ export class CredentialGateway {
       if (upstreamResponse.status === 401 && credential && this.oauthRefresher) {
         await upstreamResponse.body?.cancel().catch(() => {})
         const refreshed = await this.oauthRefresher.afterUnauthorized(route.id, connector, credential)
+        activeSecrets.push(refreshed.tokens.access_token, refreshed.tokens.refresh_token)
         headers.set('authorization', `Bearer ${refreshed.tokens.access_token}`)
         upstreamResponse = await this.fetchImpl(upstream, {
           method,
@@ -213,6 +258,16 @@ export class CredentialGateway {
           body: forwardBody,
           signal: abort.signal,
         })
+      }
+
+      if (!abort.signal.aborted) {
+        if (upstreamResponse.status >= 200 && upstreamResponse.status < 300) {
+          this.lastErrors.delete(route.id)
+        } else if (upstreamResponse.status >= 300) {
+          const message = `Upstream returned HTTP ${upstreamResponse.status}`
+          const classified = classifyConnectorError(message)
+          this.recordError(route.id, classified.code, classified.retryable, message, activeSecrets)
+        }
       }
 
       // Layer 1 guardrail: discover upstream tools and filter tools/list responses before DSH registers them.
@@ -240,13 +295,62 @@ export class CredentialGateway {
         response.destroy()
         return
       }
-      if (error instanceof GatewayHttpError || error instanceof OAuthReauthorizationError) {
-        const status = error instanceof GatewayHttpError ? error.status : 401
-        respondJson(response, status, { ok: false, error: error.message })
+      if (error instanceof GatewayHttpError) {
+        const safe = safeErrorMessage(error, 300, activeSecrets)
+        if (routeId && !abort.signal.aborted) {
+          this.recordError(routeId, error.errorCode ?? null, false, safe, activeSecrets)
+        }
+        respondJson(response, error.status, {
+          ok: false,
+          error: safe,
+          ...(error.errorCode ? { errorCode: error.errorCode } : {}),
+        })
+        return
+      }
+      if (error instanceof OAuthReauthorizationError) {
+        const safe = safeErrorMessage(error, 300, activeSecrets)
+        if (routeId && !abort.signal.aborted) {
+          this.recordError(routeId, 'oauth-reauth-required', false, safe, activeSecrets)
+        }
+        respondJson(response, 401, {
+          ok: false,
+          error: safe,
+          errorCode: 'oauth-reauth-required',
+        })
+        return
+      }
+      if (error instanceof OAuthRefreshTransientError) {
+        const safe = safeErrorMessage(error, 300, activeSecrets)
+        if (routeId && !abort.signal.aborted) {
+          this.recordError(routeId, 'oauth-refresh-failed', true, safe, activeSecrets)
+        }
+        respondJson(response, 502, {
+          ok: false,
+          error: safe,
+          errorCode: 'oauth-refresh-failed',
+        })
+        return
+      }
+      if (error instanceof OAuthRefreshPermanentError) {
+        const safe = safeErrorMessage(error, 300, activeSecrets)
+        const code: ConnectorErrorCode = error.code
+        if (routeId && !abort.signal.aborted) {
+          this.recordError(routeId, code, false, safe, activeSecrets)
+        }
+        respondJson(response, 502, {
+          ok: false,
+          error: safe,
+          errorCode: code,
+        })
         return
       }
       const status = abort.signal.aborted ? 499 : 502
-      respondJson(response, status, { ok: false, error: safeErrorMessage(error) })
+      const safe = safeErrorMessage(error, 300, activeSecrets)
+      if (routeId && !abort.signal.aborted) {
+        const classified = classifyConnectorError(safe)
+        this.recordError(routeId, classified.code, classified.retryable, safe, activeSecrets)
+      }
+      respondJson(response, status, { ok: false, error: safe })
     } finally {
       response.off('close', abortOnDisconnect)
     }
@@ -491,6 +595,22 @@ export class CredentialGateway {
     return modified
   }
 
+  private recordError(
+    id: string,
+    code: ConnectorErrorCode | null,
+    retryable: boolean,
+    summary: string,
+    activeSecrets: ReadonlyArray<string | undefined> = [],
+  ): void {
+    this.lastErrors.set(id, {
+      seq: ++this.errorSequence,
+      code,
+      retryable,
+      summary: safeErrorMessage(summary, 300, activeSecrets),
+      updatedAt: this.now().toISOString(),
+    })
+  }
+
   private authorized(supplied: string | string[] | undefined): boolean {
     const actual = Buffer.from(Array.isArray(supplied) ? '' : supplied ?? '')
     const expected = Buffer.from(this.hubKey)
@@ -504,21 +624,25 @@ export class CredentialGateway {
     connector: StoredConnector,
     upstream: URL,
     headers: Headers,
+    activeSecrets: Array<string | undefined>,
   ): Promise<OAuthSecret | undefined> {
     const auth = connector.auth
     if (auth.type === 'none') return undefined
     const secret = await this.secrets.read(id)
-    if (secret === null) throw new GatewayHttpError(401, 'Connector credential is missing')
+    if (secret === null) throw new GatewayHttpError(401, 'Connector credential is missing', 'credential-missing')
 
     if (auth.type === 'oauth') {
-      if (!isOAuthSecret(secret)) throw new GatewayHttpError(401, 'OAuth credential is invalid')
+      if (!isOAuthSecret(secret)) throw new GatewayHttpError(401, 'OAuth credential is invalid', 'credential-missing')
+      activeSecrets.push(secret.tokens.access_token, secret.tokens.refresh_token)
       const credential = this.oauthRefresher
         ? await this.oauthRefresher.validSecret(id, connector)
         : secret
+      activeSecrets.push(credential.tokens.access_token, credential.tokens.refresh_token)
       headers.set('authorization', `Bearer ${credential.tokens.access_token}`)
       return credential
     }
-    if (!isApiKeySecret(secret)) throw new GatewayHttpError(401, 'API Key credential is invalid')
+    if (!isApiKeySecret(secret)) throw new GatewayHttpError(401, 'API Key credential is invalid', 'credential-missing')
+    activeSecrets.push(secret.apiKey)
     const value = auth.valueTemplate === 'Bearer ${value}' && secret.apiKey.startsWith('Bearer ')
       ? secret.apiKey
       : auth.valueTemplate?.replace('${value}', secret.apiKey) ?? secret.apiKey
@@ -529,7 +653,7 @@ export class CredentialGateway {
 }
 
 class GatewayHttpError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly errorCode?: ConnectorErrorCode) {
     super(message)
   }
 }

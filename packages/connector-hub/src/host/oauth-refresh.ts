@@ -7,8 +7,10 @@ import {
   type OAuthTokens,
 } from '@modelcontextprotocol/client'
 import type { StoredConnector } from '../shared/config'
+import { isTlsErrorText, type ConnectorDiagnostic, type ConnectorErrorCode } from '../shared/status'
 import { withFileLock } from './atomic-file'
-import type { ConnectorSecret, OAuthSecret, SecretStore } from './secrets'
+import { safeErrorMessage, scrubLiteralSecrets } from './redact'
+import type { OAuthSecret, SecretStore } from './secrets'
 
 export const OAUTH_REFRESH_WINDOW_MS = 5 * 60 * 1000
 
@@ -27,6 +29,7 @@ export class OAuthTokenRefresher {
   private readonly fetchImpl: typeof globalThis.fetch
   private readonly now: () => Date
   private readonly onReauthRequired?: (id: string) => void | Promise<void>
+  private readonly lastErrors = new Map<string, ConnectorDiagnostic>()
 
   constructor(options: OAuthTokenRefresherOptions) {
     this.secrets = options.secrets
@@ -36,9 +39,28 @@ export class OAuthTokenRefresher {
     this.onReauthRequired = options.onReauthRequired
   }
 
+  lastError(id: string): ConnectorDiagnostic | null {
+    const entry = this.lastErrors.get(id)
+    return entry ? { ...entry } : null
+  }
+
+  clearError(id: string): void {
+    this.lastErrors.delete(id)
+  }
+
+  pruneErrors(activeIds: ReadonlySet<string>): void {
+    for (const id of [...this.lastErrors.keys()]) {
+      if (!activeIds.has(id)) this.lastErrors.delete(id)
+    }
+  }
+
   async validSecret(id: string, connector: StoredConnector): Promise<OAuthSecret> {
     const secret = await this.readOAuthSecret(id)
     if (!secret.tokens.refresh_token || secret.tokens.expires_at > this.now().getTime() + OAUTH_REFRESH_WINDOW_MS) {
+      const priorCode = this.lastErrors.get(id)?.code
+      if (priorCode === 'oauth-refresh-failed' || priorCode === 'credential-missing') {
+        this.lastErrors.delete(id)
+      }
       return secret
     }
     return this.refreshWithLock(id, connector, secret)
@@ -48,9 +70,14 @@ export class OAuthTokenRefresher {
     if (!failed.tokens.refresh_token) {
       return withFileLock(this.lockDirectory, id, async () => {
         const latest = await this.readOAuthSecret(id)
-        if (latest.tokens.access_token !== failed.tokens.access_token) return latest
+        if (latest.tokens.access_token !== failed.tokens.access_token) {
+          this.lastErrors.delete(id)
+          return latest
+        }
+        const message = 'OAuth access token was rejected; reauthorization is required'
+        this.recordError(id, 'oauth-reauth-required', message)
         await this.requireReauth(id)
-        throw new OAuthReauthorizationError('OAuth access token was rejected; reauthorization is required')
+        throw new OAuthReauthorizationError(message)
       })
     }
     return this.refreshWithLock(id, connector, failed)
@@ -88,27 +115,60 @@ export class OAuthTokenRefresher {
   ): Promise<OAuthSecret> {
     return withFileLock(this.lockDirectory, id, async () => {
       const latest = await this.readOAuthSecret(id)
-      if (latest.tokens.access_token !== original.tokens.access_token) return latest
-      if (!latest.tokens.refresh_token) {
-        await this.requireReauth(id)
-        throw new OAuthReauthorizationError('OAuth refresh token is missing; reauthorization is required')
+      if (latest.tokens.access_token !== original.tokens.access_token) {
+        this.lastErrors.delete(id)
+        return latest
       }
+      if (!latest.tokens.refresh_token) {
+        const message = 'OAuth refresh token is missing; reauthorization is required'
+        this.recordError(id, 'oauth-reauth-required', message)
+        await this.requireReauth(id)
+        throw new OAuthReauthorizationError(message)
+      }
+      let tokens: OAuthTokens
       try {
-        const tokens = await this.refresh(connector, latest.tokens.refresh_token)
-        const next = secretFromTokens(tokens, this.now(), latest.account)
-        await this.secrets.write(id, next)
-        return next
+        tokens = await this.refresh(connector, latest.tokens.refresh_token)
       } catch (error) {
         if (isInvalidGrant(error)) {
           const current = await this.secrets.read(id).catch(() => null)
           if (current && 'tokens' in current && current.tokens.access_token !== latest.tokens.access_token) {
+            this.lastErrors.delete(id)
             return current
           }
+          const message = 'OAuth refresh token was rejected; reauthorization is required'
+          this.recordError(id, 'oauth-reauth-required', message)
           await this.requireReauth(id)
-          throw new OAuthReauthorizationError('OAuth refresh token was rejected; reauthorization is required')
+          throw new OAuthReauthorizationError(message)
         }
-        throw error
+        if (error instanceof OAuthReauthorizationError
+          || error instanceof OAuthRefreshTransientError
+          || error instanceof OAuthRefreshPermanentError) {
+          throw error
+        }
+        const safeLiterals = [latest.tokens.access_token, latest.tokens.refresh_token]
+        const summary = formatRefreshFailureMessage(error, safeLiterals)
+        const retryable = isTransientRefreshError(error)
+        this.recordError(id, 'oauth-refresh-failed', summary)
+        // Never attach the raw unredacted upstream Error as `cause`.
+        if (retryable) throw new OAuthRefreshTransientError(summary)
+        throw new OAuthRefreshPermanentError(summary)
       }
+      // Persist rotated tokens outside the refresh catch so post-rotation keychain write failures
+      // never trigger automatic retries with a stale single-use refresh token.
+      const next = secretFromTokens(tokens, this.now(), latest.account)
+      try {
+        await this.secrets.write(id, next)
+      } catch (error) {
+        const message = `OAuth token storage failed: ${safeErrorMessage(
+          error,
+          300,
+          [latest.tokens.access_token, latest.tokens.refresh_token, tokens.access_token, tokens.refresh_token],
+        )}`
+        this.recordError(id, 'credential-missing', message)
+        throw new OAuthRefreshPermanentError(message, 'credential-missing')
+      }
+      this.lastErrors.delete(id)
+      return next
     })
   }
 
@@ -135,6 +195,14 @@ export class OAuthTokenRefresher {
     return secret
   }
 
+  private recordError(id: string, code: ConnectorDiagnostic['code'], message: string): void {
+    this.lastErrors.set(id, {
+      code,
+      summary: safeErrorMessage(message),
+      updatedAt: this.now().toISOString(),
+    })
+  }
+
   private async requireReauth(id: string): Promise<void> {
     await this.onReauthRequired?.(id)
   }
@@ -154,6 +222,89 @@ export class OAuthReauthorizationError extends Error {
     super(message)
     this.name = 'OAuthReauthorizationError'
   }
+}
+
+export class OAuthRefreshTransientError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'OAuthRefreshTransientError'
+  }
+}
+
+export class OAuthRefreshPermanentError extends Error {
+  constructor(message: string, readonly code: ConnectorErrorCode = 'oauth-refresh-failed') {
+    super(message)
+    this.name = 'OAuthRefreshPermanentError'
+  }
+}
+
+const SDK_PARSE_ERROR_HTTP_PATTERN = /^HTTP\s+(\d{3}):\s*Invalid OAuth error response:/i
+const TRANSIENT_OAUTH_CODES = new Set([
+  'server_error',
+  'temporarily_unavailable',
+])
+const TRANSIENT_NETWORK_CODES = new Set([
+  'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET',
+  'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE', 'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT',
+])
+
+function formatRefreshFailureMessage(error: unknown, secrets: ReadonlyArray<string | undefined>): string {
+  if (error instanceof OAuthError) {
+    const httpMatch = error.message.match(SDK_PARSE_ERROR_HTTP_PATTERN)
+    const statusText = httpMatch ? ` (HTTP ${httpMatch[1]})` : ''
+    const code = /^[a-z0-9_]{2,64}$/i.test(error.code) ? error.code : 'oauth_error'
+    return scrubLiteralSecrets(`OAuth token refresh failed: ${code}${statusText}`, secrets)
+  }
+  const detail = safeErrorMessage(error, 300, secrets)
+  return `OAuth token refresh failed: ${detail}`
+}
+
+function isTransientRefreshError(error: unknown): boolean {
+  const flattened = safeErrorMessage(error)
+  if (isTlsErrorText(flattened) || hasTlsErrorCode(error)) return false
+
+  if (error instanceof OAuthError) {
+    // Only trust the HTTP status synthesized by the SDK's parseErrorResponse prefix,
+    // never free-form text inside server-controlled error_description.
+    const httpMatch = error.message.match(SDK_PARSE_ERROR_HTTP_PATTERN)
+    const status = httpMatch ? Number(httpMatch[1]) : null
+    if (!TRANSIENT_OAUTH_CODES.has(error.code)) return false
+    if (status !== null && status >= 400 && status < 500 && status !== 408) return false
+    return status === null || [408, 500, 502, 503, 504].includes(status)
+  }
+
+  if (error instanceof Error && (
+    error.name === 'IssuerMismatchError'
+    || error.name === 'AuthorizationServerMismatchError'
+    || error.name === 'InsecureTokenEndpointError'
+    || error.name === 'ZodError'
+  )) {
+    return false
+  }
+
+  if (hasNetworkErrorCode(error)) return true
+  if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) return true
+  if (/\bHTTP\s+(?:408|500|502|503|504)\b/i.test(flattened)) return true
+  if (/\b(?:ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET|EHOSTUNREACH|ENETUNREACH|EPIPE|timed out)\b/i.test(flattened)) {
+    return true
+  }
+  if (error instanceof TypeError && /\bfetch failed\b/i.test(error.message)) return true
+  return false
+}
+
+function hasTlsErrorCode(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== 'object' || depth > 3) return false
+  if ('code' in error && typeof error.code === 'string' && isTlsErrorText(error.code)) return true
+  if (error instanceof Error && error.cause !== undefined) return hasTlsErrorCode(error.cause, depth + 1)
+  return false
+}
+
+function hasNetworkErrorCode(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== 'object' || depth > 3) return false
+  if ('code' in error && typeof error.code === 'string' && TRANSIENT_NETWORK_CODES.has(error.code)) return true
+  if (error instanceof Error && error.cause !== undefined) return hasNetworkErrorCode(error.cause, depth + 1)
+  return false
 }
 
 function secretFromTokens(

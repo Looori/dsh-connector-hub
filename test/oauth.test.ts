@@ -157,7 +157,9 @@ describe('OAuth authorization lifecycle', () => {
     const fixture = await startFixture({ fixed: true, fixedPort: port })
 
     await expect(fixture.service.startOAuth('notion')).rejects.toMatchObject({
-      status: 409, message: `Fixed OAuth callback port ${port} is already in use`,
+      status: 409,
+      code: 'oauth-port-conflict',
+      message: `Fixed OAuth callback port ${port} is already in use`,
     })
     expect(fixture.server.tokenRequests).toHaveLength(0)
     expect(await fixture.store.read()).toEqual({ schemaVersion: 1, connectors: {} })

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { registerHostRoutes } from '../packages/connector-hub/src/host/routes'
+import { OAuthFlowError } from '../packages/connector-hub/src/host/oauth'
 import { ConnectorHubError } from '../packages/connector-hub/src/host/service'
 
 describe('Host routes', () => {
@@ -219,7 +220,17 @@ describe('Host routes', () => {
     const route = routes.find(route => route.path.endsWith('/remove'))
     const response = await route.fetch(new Request('http://localhost', { method: 'POST', body: '{"id":"amap"}' }))
     expect(response.status).toBe(404)
-    expect(await response.json()).toEqual({ ok: false, error: 'Unknown connector; key=secret' })
+    expect(await response.json()).toEqual({ ok: false, error: 'Unknown connector; key=REDACTED' })
+
+    service.startOAuth.mockRejectedValue(new OAuthFlowError('Fixed OAuth callback port 43118 is already in use', 409, 'oauth-port-conflict'))
+    const oauthStart = routes.find(item => item.path.endsWith('/oauth-start'))
+    const oauthResp = await oauthStart.fetch(new Request('http://localhost', { method: 'POST', body: '{"id":"xmind-cn"}' }))
+    expect(oauthResp.status).toBe(409)
+    expect(await oauthResp.json()).toEqual({
+      ok: false,
+      error: 'Fixed OAuth callback port 43118 is already in use',
+      errorCode: 'oauth-port-conflict',
+    })
   })
 })
 

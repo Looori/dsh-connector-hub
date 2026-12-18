@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "rel-2026-12-16-0.6.0-r3",
-  "mode": "idle",
-  "version": "0.6.0",
+  "id": "rel-2026-12-19-0.7.0",
+  "mode": "full-release",
+  "version": "0.7.0",
   "tier": 2,
   "notes": {
-    "zh": "新增按连接器「按需加载工具」（v0.6.0，ADR-009 / ADR-010）：支持在 DSH >=0.3.0 将任意连接器切换为 `toolLoading: 'on-demand'`（仅注册轻量 `load_tools` 加载器并注入按需提示词目录，显著降低大连接器上下文占用），在 DSH 0.2.x 自动优雅回退为全量加载并清晰展示回退状态；本地凭据网关 `toolPolicy`（只读保护与单工具禁用）继续在 `tools/list` 与 `tools/call` 双层隔离生效；界面与会话连接器弹窗准确区分运行时注册工具数与网关可用工具数；`SessionConnectorEnforcer` 在 Native 与 PTC 根模式下同步隔离 `load_tools` 与按需加载工具；新增 `POST /api/connector-hub/set-tool-loading` 并在 `0.2.1-rc.5` 与真实 `0.3.0-rc.2` 下完成全量单测、PTC/McpToolLoader 集成测试及 Playwright E2E 验证。",
-    "en": "Adds per-connector on-demand tool loading (v0.6.0, ADR-009 / ADR-010): lets users switch any connector to `toolLoading: 'on-demand'` on DSH >=0.3.0 (registering only the `load_tools` loader and prompt catalog instead of eagerly loading every tool schema) with graceful eager fallback on DSH 0.2.x; preserves local credential gateway `toolPolicy` filtering before `McpToolLoader` and on `tools/call`; surfaces distinct runtime-registered vs gateway-allowed tool counts in both Yours and Session Connectors; enforces per-session `load_tools` denial across Native and PTC roots; adds owner-only `POST /api/connector-hub/set-tool-loading`; and passes full unit, real `McpToolLoader`/`PtcToolRegistry`, and Playwright DSH E2E suites on both `0.2.1-rc.5` and `0.3.0-rc.2`."
+    "zh": "新增启动失败有限次退避自动重连与结构化可操作诊断（v0.7.0，ADR-011）：当 DSH 启动时遇到瞬态网络波动、超时、HTTP 5xx 或瞬态 OAuth 刷新故障，`MountManager` 自动执行有限次指数退避重连（默认最多 4 次，2s→4s→8s→16s + 抖动），并在重连成功、手动重挂、停用、删除、`invalid_grant` 需重授权或卸载时立即清理定时器；严格 fail-closed 绝不自动重试 TLS/证书错误、同名冲突、固定端口冲突、凭据缺失、永久 OAuth 配置错误及上游 HTTP 401/403；网关以单调序列记录权威故障状态并严格防上游错误体伪造，在 MCP SDK 版本协商吞掉响应体时仍能准确区分钥匙串凭据缺失与远端鉴权拒绝；`OAuthTokenRefresher` 隔离令牌轮换与钥匙串写入并剥离原始错误体、在截断前擦除活跃凭据字面值；「我的」页与 OAuth 弹窗新增中英文重连倒计时/耗尽提示及端口冲突、刷新失败、凭据缺失等可操作指引；`0.2.1-rc.5` 全量 34 个测试文件 332 项测试（含 9 套真实 DSH Playwright E2E）及 3 轮独立只读红队审计均已通过。",
+    "en": "Adds automatic startup reconnect with bounded exponential backoff and actionable structured diagnostics (v0.7.0, ADR-011): on transient startup outages (network errors, timeouts, HTTP 5xx, or allowlisted transient OAuth refresh failures), `MountManager` automatically reconnects with bounded backoff (default 4 attempts, 2s→4s→8s→16s + jitter) and cancels timers immediately on recovery, manual remount, disable, remove, `reauth-required`, or disposal; fails closed by never auto-retrying TLS/certificate errors, duplicate serverName conflicts, fixed-port conflicts, missing keychain credentials, permanent OAuth errors, or upstream HTTP 401/403; records authoritative gateway error outcomes with monotonic sequencing so MCP SDK version negotiation cannot hide `credential-missing` and upstream bodies cannot spoof local error codes or retries; splits post-rotation keychain writes from refresh retries, strips raw OAuth error bodies, and scrubs active literal secrets before truncation; adds bilingual reconnect badges/countdowns and actionable hints in Yours and `OAuthModal` with capped non-probing status refreshes; and passes all 34 test files (332 passed | 3 skipped, including 9 real DSH Playwright E2E suites) plus 3 rounds of independent read-only Red-Team audit."
   }
 }

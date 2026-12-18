@@ -53,6 +53,7 @@ export async function apply(ctx: Context, config: ConnectorHubConfig = {}): Prom
     dshHome,
     onReauthRequired: id => {
       reauthRequired.add(id)
+      mounts?.cancelRetry(id)
       void mounts?.unmount(id).catch(() => {})
     },
   })
@@ -78,6 +79,7 @@ export async function apply(ctx: Context, config: ConnectorHubConfig = {}): Prom
       context: ctx,
       gateway,
       onChanged: () => enforcer.syncAll(),
+      shouldRetry: id => !reauthRequired.has(id) && getStoredConnector(store.snapshot()?.connectors, id)?.enabled === true,
     })
     const oauth = new OAuthManager()
     const service = new ConnectorHubService({

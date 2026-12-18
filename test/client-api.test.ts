@@ -23,16 +23,28 @@ describe('connector hub browser API', () => {
     expect(fetchImpl.mock.calls[2][0]).toBe('api/connector-hub/remove')
   })
 
-  it('surfaces safe Host error messages and HTTP status', async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(Response.json(
-      { ok: false, error: 'API Key probe failed' },
-      { status: 502 },
-    ))
+  it('surfaces safe Host error messages, validated errorCode, and HTTP status', async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(Response.json(
+        { ok: false, error: 'Fixed OAuth callback port 43118 is already in use', errorCode: 'oauth-port-conflict' },
+        { status: 409 },
+      ))
+      .mockResolvedValueOnce(Response.json(
+        { ok: false, error: 'Bad request', errorCode: 'constructor' },
+        { status: 400 },
+      ))
     const api = createConnectorHubApi(fetchImpl)
 
-    const error = await api.probe('amap').catch(value => value)
+    const error = await api.startOAuth('xmind-cn').catch(value => value)
     expect(error).toBeInstanceOf(ConnectorHubApiError)
-    expect(error).toMatchObject({ message: 'API Key probe failed', status: 502 })
+    expect(error).toMatchObject({
+      message: 'Fixed OAuth callback port 43118 is already in use',
+      status: 409,
+      errorCode: 'oauth-port-conflict',
+    })
+
+    const unknownCode = await api.probe('amap').catch(value => value)
+    expect(unknownCode).toMatchObject({ message: 'Bad request', status: 400, errorCode: null })
   })
 
   it('falls back to the status code for non-JSON errors', async () => {

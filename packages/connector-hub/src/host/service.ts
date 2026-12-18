@@ -13,7 +13,7 @@ import {
   type SessionConnectorItem,
   type SessionConnectorsResponse,
 } from '../shared/session-policy'
-import type { ConnectorProbeResult } from '../shared/status'
+import type { ConnectorDiagnostic, ConnectorErrorCode, ConnectorProbeResult } from '../shared/status'
 import {
   evaluateToolPolicy,
   normalizeToolPolicy,
@@ -53,6 +53,7 @@ export interface ConnectorView extends ConnectorMountSnapshot {
   runtimeToolCount: number
   gatewayToolCount: number
   lastProbe: ConnectorProbeResult | null
+  diagnostic: ConnectorDiagnostic | null
   account?: string | null
   catalogUpdate: Omit<CatalogUpdate, 'id'> | null
 }
@@ -65,6 +66,9 @@ interface GatewayEndpoints {
   endpoint(id: string): { url: string, headers: Record<string, string> }
   getDiscoveredTools?(id: string): UpstreamToolSummary[]
   clearDiscoveredTools?(id: string): void
+  lastError?(id: string): { code: ConnectorErrorCode | null, summary: string, updatedAt: string } | null
+  clearLastError?(id: string): void
+  pruneErrors?(activeIds: ReadonlySet<string>): void
 }
 
 export interface ConnectorHubServiceOptions {
@@ -267,6 +271,8 @@ export class ConnectorHubService {
         : await this.unmounted(id)
       if (mount.status === 'failed') throw new ConnectorHubError(mount.error ?? 'MCP client mount failed', 502)
       this.reauthRequired.delete(id)
+      this.oauthTokens?.clearError?.(id)
+      this.gateway.clearLastError?.(id)
       this.probes.set(id, probe)
       return this.view(id, next.connectors[id])
     } catch (error) {
@@ -319,6 +325,8 @@ export class ConnectorHubService {
       if (!connector) throw new ConnectorHubError('Connector is not added', 404)
       if (!connector.enabled) throw new ConnectorHubError('Enable the connector before remounting', 409)
       if (this.reauthRequired.has(id)) throw new ConnectorHubError('Reauthorization is required before remounting', 409)
+      this.oauthTokens?.clearError?.(id)
+      this.gateway.clearLastError?.(id)
       await this.mounts.remount(id, connector)
       return this.view(id, connector)
     })
@@ -338,8 +346,11 @@ export class ConnectorHubService {
       })
       const connector = getStoredConnector(next.connectors, id)
       if (!connector) throw new ConnectorHubError('Connector is not added', 404)
-      if (enabled) await this.mounts.remount(id, connector)
-      else await this.mounts.unmount(id)
+      if (enabled) {
+        this.oauthTokens?.clearError?.(id)
+        this.gateway.clearLastError?.(id)
+        await this.mounts.remount(id, connector)
+      } else await this.mounts.unmount(id)
       return this.view(id, connector)
     })
   }
@@ -477,6 +488,8 @@ export class ConnectorHubService {
         if (changed) this.enforcer?.syncAll()
       }
       this.reauthRequired.delete(id)
+      this.oauthTokens?.clearError?.(id)
+      this.gateway.clearLastError?.(id)
       this.probes.delete(id)
       this.gateway.clearDiscoveredTools?.(id)
       if (connector.auth.type === 'oauth' && secret && 'tokens' in secret) {
@@ -488,7 +501,12 @@ export class ConnectorHubService {
 
   private async sync(): Promise<ConnectorConfig> {
     const { config, changed } = await this.store.reloadIfChanged()
-    if (changed) await this.mounts.reconcile(config.connectors)
+    if (changed) {
+      const activeIds = new Set(Object.keys(config.connectors))
+      this.oauthTokens?.pruneErrors?.(activeIds)
+      this.gateway.pruneErrors?.(activeIds)
+      await this.mounts.reconcile(config.connectors)
+    }
     const sessionReload = await this.sessionStore?.reloadIfChanged()
     if (changed || sessionReload?.changed) this.enforcer?.syncAll()
     return config
@@ -567,6 +585,9 @@ export class ConnectorHubService {
     const availableTools = this.availableTools(id, connector)
     const runtimeToolCount = mount.tools.length
     const gatewayToolCount = gatewayToolCountFor(id, mount, availableTools)
+    const gatewayError = this.gateway.lastError?.(id) ?? null
+    const oauthError = this.oauthTokens?.lastError?.(id) ?? null
+    const diagnostic = this.buildDiagnostic(mount, probe, oauthError, gatewayError)
     return {
       ...mount,
       catalogRevision: connector.catalogRevision,
@@ -578,10 +599,41 @@ export class ConnectorHubService {
       runtimeToolCount,
       gatewayToolCount,
       lastProbe: probe,
+      diagnostic,
       account,
       catalogUpdate: catalogUpdate
         ? { kind: catalogUpdate.kind, fields: [...catalogUpdate.fields] }
         : null,
+    }
+  }
+
+  private buildDiagnostic(
+    mount: ConnectorMountSnapshot,
+    probe: ConnectorProbeResult | null,
+    oauthError: ConnectorDiagnostic | null,
+    gatewayError: { code: ConnectorErrorCode | null, summary: string, updatedAt: string } | null,
+  ): ConnectorDiagnostic | null {
+    if (!mount.enabled) return null
+    if (mount.status === 'reauth-required') {
+      return oauthError?.code === 'oauth-reauth-required'
+        ? oauthError
+        : {
+            code: 'oauth-reauth-required',
+            summary: 'Reauthorization is required',
+            updatedAt: this.now().toISOString(),
+          }
+    }
+    if (mount.status !== 'failed' || !mount.errorCode) return null
+    if (oauthError && oauthError.code === mount.errorCode) return oauthError
+    if (gatewayError && gatewayError.code === mount.errorCode) {
+      return { code: gatewayError.code, summary: gatewayError.summary, updatedAt: gatewayError.updatedAt }
+    }
+    return {
+      code: mount.errorCode,
+      summary: mount.error ?? '',
+      updatedAt: probe && !probe.ok
+        ? probe.checkedAt
+        : (mount.mountedAt ?? this.now().toISOString()),
     }
   }
 
@@ -614,7 +666,7 @@ export class ConnectorHubService {
     await this.mounts.unmount(id)
     return this.mounts.list({})[0] ?? {
       id, enabled: false, status: 'disabled', phase: null, generation: null,
-      mountedAt: null, tools: [], error: null, errorCode: null,
+      mountedAt: null, tools: [], error: null, errorCode: null, reconnect: null,
       toolLoading: 'eager', effectiveToolLoading: 'eager',
       onDemandSupported: this.mounts.onDemandSupported,
     }

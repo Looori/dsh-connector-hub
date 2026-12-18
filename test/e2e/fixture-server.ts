@@ -30,6 +30,7 @@ export interface FixtureServer {
     meetingToken: string | undefined
     skillVersion: string | undefined
   }[]
+  failNextMcpRequests(count: number, status?: number): void
   close(): Promise<void>
 }
 
@@ -37,6 +38,8 @@ export interface FixtureServer {
 export async function startFixtureServer(): Promise<FixtureServer> {
   const requests: string[] = []
   const requestDetails: FixtureServer['requestDetails'] = []
+  let transientFailuresRemaining = 0
+  let transientFailureStatus = 503
   let currentCatalog!: ReturnType<typeof catalog>
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
@@ -89,6 +92,11 @@ export async function startFixtureServer(): Promise<FixtureServer> {
       respondJson(response, 401, { error: 'Invalid API Key' })
       return
     }
+    if (transientFailuresRemaining > 0) {
+      transientFailuresRemaining -= 1
+      respondJson(response, transientFailureStatus, { error: 'Simulated transient outage' })
+      return
+    }
     if (request.method !== 'POST') {
       respondJson(response, 405, { error: 'Method not allowed' })
       return
@@ -134,6 +142,10 @@ export async function startFixtureServer(): Promise<FixtureServer> {
     catalog: currentCatalog,
     requests,
     requestDetails,
+    failNextMcpRequests(count: number, status = 503) {
+      transientFailuresRemaining = Math.max(0, count)
+      transientFailureStatus = status
+    },
     close: () => closeServer(server),
   }
 }

@@ -13,7 +13,7 @@ import {
 import type { ApiKeyAuth, CatalogConnector, LocalizedText } from '../shared/catalog'
 import type { ToolLoadingMode } from '../shared/config'
 import type { ConnectorView } from '../host/service'
-import { createConnectorHubApi, type CatalogResponse, type ConnectorHubApi } from './api'
+import { ConnectorHubApiError, createConnectorHubApi, type CatalogResponse, type ConnectorHubApi } from './api'
 import type { LocaleKey, Translate } from './locales'
 import {
   ConnectorListIcon,
@@ -82,6 +82,7 @@ export function ConnectorHub({
   const toastSequence = useRef(0)
   const refreshSequence = useRef(0)
   const probeInProgress = useRef(false)
+  const reconnectPollRef = useRef<{ key: string | null, staleAttempts: number }>({ key: null, staleAttempts: 0 })
   const busyIdRef = useRef<string | null>(null)
   const modalOpenRef = useRef(false)
   modalOpenRef.current = keyTarget !== null || oauthTarget !== null
@@ -135,6 +136,44 @@ export function ConnectorHub({
     }, pollMs)
     return () => clearInterval(timer)
   }, [pollMs, refresh])
+
+  useEffect(() => {
+    if (!connectors) return
+    let earliest: number | null = null
+    let earliestKey: string | null = null
+    for (const item of connectors) {
+      if (!item.reconnect?.scheduled || !item.reconnect.nextRetryAt) continue
+      const at = Date.parse(item.reconnect.nextRetryAt)
+      if (Number.isFinite(at) && (earliest === null || at < earliest)) {
+        earliest = at
+        earliestKey = `${item.id}:${item.reconnect.attempt}:${item.reconnect.nextRetryAt}`
+      }
+    }
+    if (earliest === null || earliestKey === null) {
+      reconnectPollRef.current = { key: null, staleAttempts: 0 }
+      return
+    }
+    if (reconnectPollRef.current.key !== earliestKey) {
+      reconnectPollRef.current = { key: earliestKey, staleAttempts: 0 }
+    }
+    const delta = earliest - Date.now()
+    if (delta <= 0 && reconnectPollRef.current.staleAttempts >= 4) return
+    const waitMs = delta > 0
+      ? Math.max(500, Math.min(30_000, delta + 250))
+      : Math.min(8_000, 1_000 * (2 ** reconnectPollRef.current.staleAttempts))
+    const timer = setTimeout(() => {
+      const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
+      if (hidden || modalOpenRef.current) return
+      if (delta <= 0) reconnectPollRef.current.staleAttempts += 1
+      const sequence = ++refreshSequence.current
+      void api.listConnectors()
+        .then(nextConnectors => {
+          if (sequence === refreshSequence.current) setConnectors(nextConnectors)
+        })
+        .catch(() => {})
+    }, waitMs)
+    return () => clearTimeout(timer)
+  }, [api, connectors])
 
   async function runAction(id: string, action: () => Promise<unknown>, success?: LocaleKey): Promise<void> {
     busyIdRef.current = id
@@ -505,6 +544,10 @@ function MineRow(props: MineRowProps): ReactNode {
   const blockedCount = availableTools.length > 0
     ? availableTools.filter(tool => !tool.allowed).length
     : (connector.toolPolicy?.disabledTools?.length ?? 0)
+  const reconnect = connector.reconnect ?? null
+  const reconnectSummary = formatReconnectHint(reconnect, t)
+  const actionableHint = connectorActionableHint(connector, t)
+  const lastErrorText = connector.error ?? connector.diagnostic?.summary ?? null
   const menuItems = [
     { id: 'probe', label: t('probe'), disabled: props.busy || !connector.enabled },
     { id: 'remount', label: t('remount'), disabled: props.busy || !connector.enabled },
@@ -527,6 +570,13 @@ function MineRow(props: MineRowProps): ReactNode {
         collapsedContent={(
           <span style={styles.rowSummary}>
             <ConnectorStatusTag status={connector.status} t={t} />
+            {reconnect?.scheduled && (
+              <Tag tone="warning">
+                {t('reconnectingBadge')
+                  .replace('{attempt}', String(reconnect.attempt))
+                  .replace('{max}', String(reconnect.maxAttempts))}
+              </Tag>
+            )}
             {effectiveToolLoading === 'on-demand' && <Tag tone="info">{t('onDemandBadge')}</Tag>}
             {configuredToolLoading === 'on-demand' && effectiveToolLoading !== 'on-demand' && (
               <Tag tone="warning">{t('onDemandFallbackBadge')}</Tag>
@@ -636,16 +686,28 @@ function MineRow(props: MineRowProps): ReactNode {
           <dd><code>{connector.remote.url}</code></dd>
           <dt>{t('lastProbe')}</dt>
           <dd>{connector.lastProbe ? formatTime(connector.lastProbe.checkedAt) : t('neverProbed')}</dd>
-          {connector.error !== null && (
+          {reconnectSummary !== null && (
+            <>
+              <dt>{t('reconnectLabel')}</dt>
+              <dd>{reconnectSummary}</dd>
+            </>
+          )}
+          {lastErrorText !== null && (
             <>
               <dt>{t('lastError')}</dt>
-              <dd style={styles.error}>{connector.error}</dd>
+              <dd style={styles.error}>{lastErrorText}</dd>
             </>
           )}
         </dl>
       </DisclosureRow>
-      {connector.errorCode === 'server-name-conflict' && (
-        <div role="alert" style={styles.error}>{t('serverNameConflict').replace('{id}', connector.id)}</div>
+      {actionableHint !== null && (
+        <div role="alert" style={styles.error}>{actionableHint}</div>
+      )}
+      {reconnect?.scheduled && reconnectSummary !== null && (
+        <div role="status" style={styles.hint}>{reconnectSummary}</div>
+      )}
+      {reconnect?.exhausted && reconnectSummary !== null && (
+        <div role="status" style={styles.hint}>{reconnectSummary}</div>
       )}
     </article>
   )
@@ -883,7 +945,14 @@ function OAuthModal({
     } catch (cause) {
       popup.current?.close()
       popup.current = null
-      setError(errorMessage(cause))
+      if (cause instanceof ConnectorHubApiError && cause.errorCode === 'oauth-port-conflict') {
+        const port = connector.auth.type === 'oauth' && connector.auth.portPolicy === 'fixed'
+          ? String(connector.auth.fixedPort)
+          : '?'
+        setError(`${t('oauthPortConflictHint').replace('{port}', port)} (${errorMessage(cause)})`)
+      } else {
+        setError(errorMessage(cause))
+      }
       setPhase('failed')
     }
   }
@@ -1283,6 +1352,55 @@ function catalogItemFromView(view: ConnectorView): CatalogConnector {
     official: false,
     remote: view.remote,
     auth: view.auth,
+  }
+}
+
+function formatReconnectHint(reconnect: ConnectorView['reconnect'], t: Translate): string | null {
+  if (!reconnect) return null
+  if (reconnect.exhausted) {
+    return t('reconnectExhaustedHint').replace('{max}', String(reconnect.maxAttempts))
+  }
+  if (reconnect.scheduled && reconnect.nextRetryAt) {
+    const remainingMs = Date.parse(reconnect.nextRetryAt) - Date.now()
+    const seconds = Number.isFinite(remainingMs) ? Math.max(1, Math.ceil(remainingMs / 1000)) : 1
+    return t('reconnectScheduledHint')
+      .replace('{seconds}', String(seconds))
+      .replace('{attempt}', String(reconnect.attempt))
+      .replace('{max}', String(reconnect.maxAttempts))
+  }
+  if (reconnect.attempt > 0) {
+    return t('reconnectAttemptHint')
+      .replace('{attempt}', String(reconnect.attempt))
+      .replace('{max}', String(reconnect.maxAttempts))
+  }
+  return null
+}
+
+function connectorActionableHint(connector: ConnectorView, t: Translate): string | null {
+  if (!connector.enabled || connector.status === 'connected' || connector.status === 'connecting') return null
+  switch (connector.errorCode) {
+    case 'server-name-conflict':
+      return t('serverNameConflict').replace('{id}', connector.id)
+    case 'oauth-port-conflict': {
+      const port = connector.auth.type === 'oauth' && connector.auth.portPolicy === 'fixed'
+        ? String(connector.auth.fixedPort)
+        : '?'
+      return t('oauthPortConflictHint').replace('{port}', port)
+    }
+    case 'oauth-refresh-failed':
+      return t('oauthRefreshFailedHint')
+    case 'oauth-reauth-required':
+      return t('oauthReauthRequiredHint')
+    case 'credential-missing':
+      return t('credentialMissingHint')
+    case 'upstream-auth-failed':
+      return t('upstreamAuthFailedHint')
+    case 'upstream-unreachable':
+      return t('upstreamUnreachableHint')
+    case 'upstream-timeout':
+      return t('upstreamTimeoutHint')
+    default:
+      return null
   }
 }
 

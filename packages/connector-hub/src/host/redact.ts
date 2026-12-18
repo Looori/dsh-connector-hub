@@ -23,22 +23,42 @@ export function redactUrl(input: string | URL): string {
 /** Remove common credential shapes from errors before they reach logs or status responses. */
 export function redactSensitiveText(input: string): string {
   return input
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer REDACTED')
-    .replace(/([?&](?:key|ak|token|access_token|refresh_token|api_key|apikey|secret|client_secret|code)=)[^\s&#]+/gi, '$1REDACTED')
-    .replace(/("(?:access_token|refresh_token|token|apiKey|api_key|client_secret|password)"\s*:\s*")[^"]*(")/gi, '$1REDACTED$2')
+    .replace(/Raw body:[\s\S]*$/i, 'Raw body: [REDACTED]')
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 REDACTED')
+    .replace(/(^|[\s?&;,"'(])((?:key|ak|token|access_token|refresh_token|api_key|apikey|secret|client_secret|id_token|code|password)=)[^\s&#;,"')]+/gi, '$1$2REDACTED')
+    .replace(/((?:\\"|")(?:access_token|refresh_token|accessToken|refreshToken|token|apiKey|api_key|client_secret|clientSecret|secret|id_token|password|authorization|x-api-key|x-connector-hub-key|x-tencent-meeting-token|cookie)(?:\\"|")\s*:\s*(?:\\"|"))[^"\\]*((?:\\"|"))/gi, '$1REDACTED$2')
     .replace(/\bmcp_token=[^\s,&;"]+/gi, 'mcp_token=REDACTED')
-    .replace(/(\btoken\s*:\s*)[A-Za-z0-9._~+/=-]+/gi, '$1REDACTED')
+    .replace(/\b((?:access_token|refresh_token|client_secret|id_token|token|api[_-]?key|x-api-key|x-connector-hub-key|x-tencent-meeting-token|authorization|cookie)\s*:\s*)[^\s,;]+/gi, '$1REDACTED')
 }
 
-export function safeErrorMessage(error: unknown, maxLength = 300): string {
+/** Scrub exact active secret strings from text before storing or returning diagnostics. */
+export function scrubLiteralSecrets(input: string, secrets: ReadonlyArray<string | undefined>): string {
+  let result = input
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length >= 6) {
+      result = result.split(secret).join('REDACTED')
+    }
+  }
+  return result
+}
+
+export function safeErrorMessage(
+  error: unknown,
+  maxLength = 300,
+  secrets: ReadonlyArray<string | undefined> = [],
+): string {
   const raw = errorWithCause(error)
-  const safe = redactSensitiveText(raw) || 'Unknown error'
+  const safe = scrubLiteralSecrets(redactSensitiveText(raw), secrets) || 'Unknown error'
   return safe.length > maxLength ? `${safe.slice(0, maxLength)}…` : safe
 }
 
 function errorWithCause(error: unknown, depth = 0): string {
   let message = error instanceof Error ? error.message : String(error)
   if (error && typeof error === 'object') {
+    if ('code' in error && typeof error.code === 'string' && /^[A-Z0-9_]{3,64}$/.test(error.code)
+      && !message.includes(error.code)) {
+      message = `${message} (${error.code})`
+    }
     const hasStatusText = 'statusText' in error && typeof error.statusText === 'string'
     const status = hasStatusText && 'status' in error && typeof error.status === 'number' ? error.status : undefined
     const statusText = hasStatusText ? error.statusText : ''

@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { isToolLoadingMode } from '../shared/config'
 import { isEntryPlacement } from '../shared/entry-placement'
 import { isValidSessionId } from '../shared/session-policy'
+import { isConnectorErrorCode } from '../shared/status'
 import { validateToolPolicy } from '../shared/tool-policy'
 import { OAuthFlowError } from './oauth'
 import { safeErrorMessage } from './redact'
@@ -142,7 +143,11 @@ async function answer(handler: (request: Request) => Promise<Response>, request:
     return await handler(request)
   } catch (error) {
     const status = error instanceof ConnectorHubError || error instanceof OAuthFlowError ? error.status : 500
-    return Response.json({ ok: false, error: safeErrorMessage(error) }, { status })
+    const errorCode = error instanceof OAuthFlowError && isConnectorErrorCode(error.code) ? error.code : undefined
+    return Response.json(
+      { ok: false, error: safeErrorMessage(error), ...(errorCode ? { errorCode } : {}) },
+      { status },
+    )
   }
 }
 

@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 
 import { createElement } from 'react'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConnectorHub } from './ConnectorHub'
 import { zh, type LocaleKey } from './locales'
-import type { CatalogResponse, ConnectorHubApi } from './api'
+import { ConnectorHubApiError, type CatalogResponse, type ConnectorHubApi } from './api'
 import type { CatalogConnector, LocalizedText } from '../shared/catalog'
 import type { ConnectorView } from '../host/service'
 
@@ -84,6 +84,7 @@ function view(overrides: Partial<ConnectorView> = {}): ConnectorView {
   return {
     id: 'amap', enabled: true, status: 'connected', phase: 'active', generation: 1,
     mountedAt: '2026-11-03T08:00:00.000Z', tools, error: null, errorCode: null,
+    reconnect: null, diagnostic: null,
     catalogRevision: 'test.1', addedAt: '2026-11-03T08:00:00.000Z',
     remote: amap.remote, auth: amap.auth, toolPolicy: null, availableTools,
     toolLoading: 'eager', effectiveToolLoading: 'eager', onDemandSupported: false,
@@ -803,5 +804,142 @@ describe('connector hub browser UI', () => {
     const row = screen.getByTestId('mine-row-notion')
     expect(within(row).getByText(zh.connected)).toBeTruthy()
     expect(within(row).queryByText(zh.reauthRequired)).toBeNull()
+  })
+
+  it('shows reconnecting badges, countdowns, exhausted state, and actionable diagnostics in Mine', async () => {
+    const nextRetryAt = new Date(Date.now() + 5_000).toISOString()
+    const reconnecting = view({
+      id: 'amap',
+      status: 'failed',
+      error: 'Error POSTing to endpoint (HTTP 503)',
+      errorCode: 'upstream-unreachable',
+      reconnect: {
+        attempt: 2,
+        maxAttempts: 4,
+        nextRetryAt,
+        scheduled: true,
+        exhausted: false,
+      },
+      tools: [],
+    })
+    const exhausted = view({
+      id: 'baidu-map',
+      status: 'failed',
+      error: 'OAuth token refresh failed: HTTP 503',
+      errorCode: 'oauth-refresh-failed',
+      reconnect: {
+        attempt: 4,
+        maxAttempts: 4,
+        nextRetryAt: null,
+        scheduled: false,
+        exhausted: true,
+      },
+      tools: [],
+    })
+    const reauth = oauthView({
+      id: 'notion',
+      status: 'reauth-required',
+      error: null,
+      errorCode: 'oauth-reauth-required',
+      diagnostic: {
+        code: 'oauth-reauth-required',
+        summary: 'OAuth refresh token was rejected; reauthorization is required',
+        updatedAt: '2026-12-19T00:00:00.000Z',
+      },
+      tools: [],
+    })
+    const api = apiFixture([reconnecting, exhausted, reauth])
+    renderHub(api)
+
+    const amapRow = await screen.findByTestId('mine-row-amap')
+    expect(within(amapRow).getByText('自动重连中 (2/4)')).toBeTruthy()
+    expect(within(amapRow).getByText(zh.upstreamUnreachableHint)).toBeTruthy()
+    expect(within(amapRow).getByRole('status').textContent).toMatch(/将在 \d+ 秒后自动重连（第 2\/4 次）/)
+
+    const baiduRow = screen.getByTestId('mine-row-baidu-map')
+    expect(within(baiduRow).getByText(zh.oauthRefreshFailedHint)).toBeTruthy()
+    expect(within(baiduRow).getByText('已连续自动重连 4 次仍未恢复，请排查后点击「重新挂载」。')).toBeTruthy()
+
+    const notionRow = screen.getByTestId('mine-row-notion')
+    expect(within(notionRow).getByText(zh.oauthReauthRequiredHint)).toBeTruthy()
+    await userEvent.click(within(notionRow).getByText('Notion'))
+    expect(within(notionRow).getByText('OAuth refresh token was rejected; reauthorization is required')).toBeTruthy()
+  })
+
+  it('shows localized fixed-port conflict guidance in OAuthModal', async () => {
+    const fixedConnector: CatalogConnector = {
+      ...notion,
+      id: 'xmind-cn',
+      name: { zh: 'Xmind', en: 'Xmind' },
+      auth: {
+        type: 'oauth',
+        clientId: 'public-client',
+        callbackPath: '/oauth/callback/xmind-cn',
+        portPolicy: 'fixed',
+        fixedPort: 43118,
+      },
+    }
+    const api = apiFixture([], [fixedConnector])
+    vi.mocked(api.startOAuth).mockRejectedValueOnce(
+      new ConnectorHubApiError('Fixed OAuth callback port 43118 is already in use', 409, 'oauth-port-conflict'),
+    )
+    renderHub(api, { openWindow: () => null })
+
+    await screen.findByTestId('connector-card-xmind-cn')
+    await userEvent.click(screen.getByRole('button', { name: '添加' }))
+    await userEvent.click(screen.getByRole('button', { name: '前往授权' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain(zh.oauthPortConflictHint.replace('{port}', '43118'))
+  })
+
+  it('schedules a non-probing refresh around nextRetryAt to reflect automatic recovery', async () => {
+    vi.useFakeTimers()
+    const nextRetryAt = new Date(Date.now() + 1_000).toISOString()
+    const failed = view({
+      status: 'failed',
+      error: 'ECONNREFUSED',
+      errorCode: 'upstream-unreachable',
+      reconnect: { attempt: 1, maxAttempts: 4, nextRetryAt, scheduled: true, exhausted: false },
+      tools: [],
+    })
+    const recovered = view({ status: 'connected', reconnect: null, error: null, errorCode: null })
+    const api = apiFixture([failed])
+    vi.mocked(api.listConnectors).mockResolvedValueOnce([failed]).mockResolvedValue([recovered])
+    renderHub(api, { pollMs: 60_000 })
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(within(screen.getByTestId('mine-row-amap')).getByText(zh.failed)).toBeTruthy()
+    vi.mocked(api.probe).mockClear()
+    vi.mocked(api.getCatalog).mockClear()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_500) })
+    expect(within(screen.getByTestId('mine-row-amap')).getByText(zh.connected)).toBeTruthy()
+    expect(api.probe).not.toHaveBeenCalled()
+    expect(api.getCatalog).not.toHaveBeenCalled()
+  })
+
+  it('backs off and caps reconnect polling when nextRetryAt stays in the past', async () => {
+    vi.useFakeTimers()
+    const staleRetryAt = new Date(Date.now() - 5_000).toISOString()
+    const stuck = view({
+      status: 'failed',
+      error: 'ECONNREFUSED',
+      errorCode: 'upstream-unreachable',
+      reconnect: { attempt: 1, maxAttempts: 4, nextRetryAt: staleRetryAt, scheduled: true, exhausted: false },
+      tools: [],
+    })
+    const api = apiFixture([stuck])
+    vi.mocked(api.listConnectors).mockImplementation(async () => [{ ...stuck }])
+    renderHub(api, { pollMs: 60_000 })
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    vi.mocked(api.listConnectors).mockClear()
+    vi.mocked(api.getCatalog).mockClear()
+
+    for (let tick = 0; tick < 6; tick++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(8_500) })
+    }
+    expect(vi.mocked(api.listConnectors)).toHaveBeenCalledTimes(4)
+    expect(api.getCatalog).not.toHaveBeenCalled()
   })
 })
