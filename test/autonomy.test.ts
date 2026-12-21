@@ -574,5 +574,9 @@ describe('autonomy release helpers', () => {
     const releaseWorkflow = await readFile(resolve(repoRoot, '.github/workflows/release.yml'), 'utf8')
     expect(releaseWorkflow).toContain('check-published')
     expect(releaseWorkflow).toContain('ROLLBACK_TAG_RC=$?')
+
+    const ciWorkflow = await readFile(resolve(repoRoot, '.github/workflows/ci.yml'), 'utf8')
+    expect(ciWorkflow).toContain('runs-on: windows-latest')
+    expect(ciWorkflow).toContain('vitest run --exclude "test/e2e/**"')
   })
 })

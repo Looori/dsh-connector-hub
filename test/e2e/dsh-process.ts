@@ -59,10 +59,18 @@ async function stopProcess(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return
   const exited = new Promise<void>(resolve => child.once('exit', () => resolve()))
   if (child.pid === undefined) return
-  try { process.kill(-child.pid, 'SIGTERM') } catch { return }
+  if (process.platform === 'win32') {
+    try { child.kill() } catch { return }
+  } else {
+    try { process.kill(-child.pid, 'SIGTERM') } catch { return }
+  }
   await Promise.race([exited, delay(5_000)])
   if (child.exitCode === null && child.signalCode === null) {
-    try { process.kill(-child.pid, 'SIGKILL') } catch { /* already exited */ }
+    if (process.platform === 'win32') {
+      try { child.kill('SIGKILL') } catch { /* already exited */ }
+    } else {
+      try { process.kill(-child.pid, 'SIGKILL') } catch { /* already exited */ }
+    }
     await exited
   }
 }

@@ -6,6 +6,7 @@ import { isConnectorErrorCode } from '../shared/status'
 import { validateToolPolicy } from '../shared/tool-policy'
 import { OAuthFlowError } from './oauth'
 import { safeErrorMessage } from './redact'
+import { KeyringUnavailableError } from './secrets'
 import { ConnectorHubError, type ConnectorHubService } from './service'
 import type { ConnectorStore } from './store'
 
@@ -142,8 +143,16 @@ async function answer(handler: (request: Request) => Promise<Response>, request:
   try {
     return await handler(request)
   } catch (error) {
-    const status = error instanceof ConnectorHubError || error instanceof OAuthFlowError ? error.status : 500
-    const errorCode = error instanceof OAuthFlowError && isConnectorErrorCode(error.code) ? error.code : undefined
+    const status = error instanceof ConnectorHubError || error instanceof OAuthFlowError
+      ? error.status
+      : error instanceof KeyringUnavailableError
+        ? 502
+        : 500
+    const errorCode = error instanceof OAuthFlowError && isConnectorErrorCode(error.code)
+      ? error.code
+      : error instanceof KeyringUnavailableError
+        ? 'keyring-unavailable'
+        : undefined
     return Response.json(
       { ok: false, error: safeErrorMessage(error), ...(errorCode ? { errorCode } : {}) },
       { status },

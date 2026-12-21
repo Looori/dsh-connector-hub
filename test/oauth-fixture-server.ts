@@ -20,6 +20,8 @@ export interface OAuthFixtureServer {
   rejectMcpOnce: boolean
   pauseAuthorization: boolean
   includeAccount: boolean
+  accountName: string
+  tokenPaddingLength: number
   accessTokenLifetimeSeconds: number
   revocationStatus: number
   close(): Promise<void>
@@ -57,6 +59,8 @@ export async function startOAuthFixtureServer(options: { includeDeviceConnector?
     rejectMcpOnce: false,
     pauseAuthorization: false,
     includeAccount: false,
+    accountName: 'E2E Workspace',
+    tokenPaddingLength: 0,
     accessTokenLifetimeSeconds: 3600,
     revocationStatus: 200,
     close: () => closeServer(server),
@@ -149,13 +153,14 @@ export async function startOAuthFixtureServer(options: { includeDeviceConnector?
         }
       } else tokenRequests.push(body)
       tokenSequence += 1
+      const pad = fixture.tokenPaddingLength > 0 ? `.${'p'.repeat(fixture.tokenPaddingLength)}` : ''
       respondJson(response, 200, {
-        access_token: `access-${tokenSequence}`,
-        ...(fixture.issueRefreshToken ? { refresh_token: `refresh-${tokenSequence}` } : {}),
+        access_token: `access-${tokenSequence}${pad}`,
+        ...(fixture.issueRefreshToken ? { refresh_token: `refresh-${tokenSequence}${pad}` } : {}),
         token_type: 'Bearer',
         expires_in: fixture.accessTokenLifetimeSeconds,
         scope: 'openid mcp:connect',
-        ...(fixture.includeAccount ? { workspace_name: 'E2E Workspace' } : {}),
+        ...(fixture.includeAccount ? { workspace_name: fixture.accountName } : {}),
       })
       return
     }
@@ -168,7 +173,7 @@ export async function startOAuthFixtureServer(options: { includeDeviceConnector?
       })
       const rejectOnce = fixture.rejectMcpOnce
       fixture.rejectMcpOnce = false
-      if (fixture.rejectMcp || rejectOnce || request.headers.authorization !== `Bearer access-${tokenSequence}`) {
+      if (fixture.rejectMcp || rejectOnce || !(request.headers.authorization ?? '').startsWith(`Bearer access-${tokenSequence}`)) {
         respondJson(response, 401, { error: 'Invalid or expired access token' })
         return
       }

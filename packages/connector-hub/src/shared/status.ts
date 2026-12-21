@@ -6,6 +6,7 @@ export const CONNECTOR_ERROR_CODES = [
   'oauth-refresh-failed',
   'oauth-reauth-required',
   'credential-missing',
+  'keyring-unavailable',
   'upstream-auth-failed',
   'upstream-unreachable',
   'upstream-timeout',
@@ -143,9 +144,15 @@ export function classifyConnectorError(
   }
   if (
     existing === 'credential-missing'
-    || /^(?:Connector credential is missing|OAuth credential is (?:missing|invalid)|API Key credential is invalid)$/i.test(text)
+    || /^(?:Connector credential is missing|OAuth credential is (?:missing|invalid)|API Key credential is invalid|Stored credential is corrupted or unsupported)$/i.test(text)
   ) {
     return { code: 'credential-missing', retryable: false }
+  }
+  if (
+    existing === 'keyring-unavailable'
+    || /^OS keyring unavailable:/i.test(text)
+  ) {
+    return { code: 'keyring-unavailable', retryable: false }
   }
   // Never silently retry TLS or certificate validation failures (checked BEFORE oauth-refresh-failed).
   if (isTlsErrorText(text)) {

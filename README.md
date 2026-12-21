@@ -1,6 +1,6 @@
 # dsh-connector-hub
 
-DeepSeek Harness（DSH）的社区连接器插件：在 Plugins 页的「连接器」tab 中浏览精选目录，连接远程 MCP 服务，并将凭据保存在 macOS 钥匙串中。
+DeepSeek Harness（DSH）的社区连接器插件：在 Plugins 页的「连接器」tab 中浏览精选目录，连接远程 MCP 服务，并将凭据保存在系统钥匙串（macOS 钥匙串、Windows 凭据管理器、Linux Secret Service）中。
 
 > 这是社区插件，不是 DeepSeek 官方产品。
 
@@ -17,7 +17,7 @@ DeepSeek Harness（DSH）的社区连接器插件：在 Plugins 页的「连接�
 
 要求：
 
-- macOS；
+- macOS、Linux 或 Windows（Windows 自动按 ≤2 KiB 分片以兼容 2.5 KiB 凭据管理器上限；CI 覆盖 Linux 端到端与 Windows 单测/构建，macOS 为本地发版前验证；Windows/Linux 桌面交互式钥匙串仍待真机验收）；
 - DeepSeek Harness `>=0.2.1-rc.5 <0.4.0`。
 
 在 DSH 的 Plugins 页安装 `dsh-connector-hub`，然后打开「连接器」tab，在「发现」页选择服务并完成授权或填写 API Key。
@@ -32,17 +32,17 @@ dsh plugin --profile web add dsh-connector-hub
 
 ## 数据与安全
 
-- API Key 和 OAuth token 保存在 macOS 钥匙串，service 为 `dsh-connector-hub`，account 为连接器 ID。
+- API Key 和 OAuth token 保存在系统钥匙串，service 为 `dsh-connector-hub`，account 为连接器 ID（超过 2 KiB 的凭据自动按带 SHA-256 校验的分片写入，兼容 Windows 凭据管理器 2.5 KiB 上限；小凭据保持单条目向后兼容）。
 - 普通配置保存在 `$DSH_HOME/connector-hub/connectors.json`，按会话开关策略保存在 `$DSH_HOME/connector-hub/session-policies.json`，均不包含凭据。
 - 上游地址只能来自内置或远程精选目录，界面和 Host 接口不接受用户提供的任意 URL。
 - 本地凭据网关只监听 loopback，凭据不会进入 MCP 客户端配置。
 
 ## 一期限制
 
-- 仅支持 macOS 和远程 Streamable HTTP MCP 服务。
+- 仅支持远程 Streamable HTTP MCP 服务。
 - 不支持用户自行添加目录以外的连接器。
 - 不提供工具调用审批流程；全局工具策略在「我的 → 工具权限」按连接器配置，连接器也可按会话开关。
-- 启动时服务不可用需要手动重新挂载。
+- 启动时瞬态网络故障、超时或 HTTP 5xx 会执行有限次指数退避自动重连；耗尽或永久错误仍需手动「重新挂载」。
 - 同名 MCP 服务冲突的专门提示只覆盖本插件挂载失败的情况；如果本插件先挂载成功、手动配置的同名服务随后失败，错误只会出现在 DSH 日志中。
 
 ## 开发

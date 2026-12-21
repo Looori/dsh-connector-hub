@@ -2,13 +2,13 @@
 
 English · [简体中文](https://github.com/Looori/dsh-connector-hub/blob/main/packages/connector-hub/README.zh-CN.md)
 
-A community connector hub for [DeepSeek Harness](https://github.com/DeepSeek-AI/deepseek-harness) (DSH). Browse a curated catalog in the **Connectors** tab, connect remote MCP services, and keep credentials in the macOS Keychain.
+A community connector hub for [DeepSeek Harness](https://github.com/DeepSeek-AI/deepseek-harness) (DSH). Browse a curated catalog in the **Connectors** tab, connect remote MCP services, and keep credentials in your OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service).
 
 **This is a community plugin, not an official DeepSeek product.**
 
 ## Requirements
 
-- macOS
+- macOS, Linux, or Windows (large credentials automatically chunk at ≤2 KiB per entry for Windows Credential Manager's 2.5 KiB limit; CI covers Linux E2E and Windows unit/build checks with local macOS pre-release verification; interactive native Windows/Linux desktop keyring UI smoke has not yet been manually verified)
 - DeepSeek Harness `>=0.2.1-rc.5 <0.4.0`
 
 ## Install
@@ -56,7 +56,7 @@ Connected tools are mounted at the profile root and become available to sessions
 
 ## Credential storage and network behavior
 
-- API Keys and OAuth tokens are stored in macOS Keychain under service `dsh-connector-hub`; the account is the connector ID.
+- API Keys and OAuth tokens are stored in your OS keychain under service `dsh-connector-hub`; the account is the connector ID. Credentials exceeding 2 KiB are transparently stored across generation-stamped, SHA-256-verified chunks to stay safely below Windows Credential Manager's 2.5 KiB limit while keeping smaller entries in the single-entry format.
 - Non-secret configuration is stored in `$DSH_HOME/connector-hub/connectors.json` (shared across profiles), and per-session connector toggles are stored in `$DSH_HOME/connector-hub/session-policies.json` (`0o600`, no credentials).
 - OAuth access tokens refresh automatically. Concurrent Desktop and dsh web processes coordinate refreshes to avoid invalidating each other's rotated refresh tokens.
 - MCP clients connect through a loopback-only credential gateway. Credentials are injected there and are not written into MCP client configuration.
@@ -67,11 +67,10 @@ Removing a connector deletes its local credential. Where supported, the plugin a
 
 ## Phase 1 limitations
 
-- macOS only; Windows and Linux are not supported.
 - Remote Streamable HTTP MCP services only; no local stdio connectors.
 - No user-defined connectors outside the catalog.
 - No per-tool-call approval flow inside the hub (use DSH tool approval and **Tool permissions** / per-session connector switches instead).
-- If a service is unavailable at startup, use **Remount** after it recovers.
+- Startup reconnect automatically retries transient network, timeout, and HTTP 5xx failures with bounded backoff; exhausted or permanent failures still require **Remount**.
 - Duplicate-name guidance only covers mount failures observed by this plugin. If this plugin mounts first and a manually configured MCP client with the same name fails afterward, that error appears only in the DSH logs.
 
 ## Development

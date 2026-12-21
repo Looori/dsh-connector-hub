@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CatalogService } from '../packages/connector-hub/src/host/catalog'
 import { MountManager } from '../packages/connector-hub/src/host/mounts'
-import { MemorySecretStore } from '../packages/connector-hub/src/host/secrets'
+import { MemorySecretStore, SecretFormatError } from '../packages/connector-hub/src/host/secrets'
 import { ConnectorHubService } from '../packages/connector-hub/src/host/service'
 import { SessionPolicyStore } from '../packages/connector-hub/src/host/session-store'
 import { ConnectorStore } from '../packages/connector-hub/src/host/store'
@@ -492,6 +492,22 @@ describe('ConnectorHubService API Key lifecycle', () => {
       gatewayToolCount: 2,
     })
     expect((await fixture.store.read()).connectors.amap.toolLoading).toBeUndefined()
+  })
+
+  it('recovers when replacing a credential whose stored keychain entry is corrupted (SecretFormatError)', async () => {
+    const fixture = await startFixture()
+    await fixture.service.connectApiKey('amap', 'initial-key')
+    const originalRead = fixture.secrets.read.bind(fixture.secrets)
+    let corrupt = true
+    fixture.secrets.read = async id => {
+      if (corrupt) throw new SecretFormatError('Stored credential chunk is missing', 'invalid')
+      return originalRead(id)
+    }
+
+    const updated = await fixture.service.connectApiKey('amap', 'replacement-key')
+    expect(updated.status).toBe('connected')
+    corrupt = false
+    expect(await originalRead('amap')).toEqual({ v: 1, apiKey: 'replacement-key' })
   })
 })
 

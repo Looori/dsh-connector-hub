@@ -8,7 +8,7 @@ import {
   CredentialGateway,
   MAX_REQUEST_BODY_BYTES,
 } from '../packages/connector-hub/src/host/gateway'
-import { MemorySecretStore } from '../packages/connector-hub/src/host/secrets'
+import { KeyringUnavailableError, MemorySecretStore, SecretFormatError } from '../packages/connector-hub/src/host/secrets'
 import { ConnectorStore } from '../packages/connector-hub/src/host/store'
 import { getStoredConnector } from '../packages/connector-hub/src/shared/config'
 
@@ -611,6 +611,46 @@ describe('CredentialGateway', () => {
     expect(blocked.status).toBe(200)
     expect((await blocked.json()).error.code).toBe(-32602)
     expect(upstreamCalls).toEqual(['delete_page'])
+  })
+
+  it('maps KeyringUnavailableError to 502 keyring-unavailable and SecretFormatError to 401 credential-missing', async () => {
+    const connector = {
+      catalogRevision: '2026-12-22.1',
+      remote: { type: 'streamable-http', url: 'https://example.com/mcp' },
+      auth: authConfig('header'),
+      enabled: true,
+      addedAt: '2026-12-22T00:00:00.000Z',
+    }
+    let errorToThrow: Error = new KeyringUnavailableError('Secret Service collection is locked')
+    const gateway = await CredentialGateway.start({
+      getConnector: id => id === 'demo' ? connector : undefined,
+      secrets: {
+        read: async () => { throw errorToThrow },
+        write: async () => {},
+        delete: async () => false,
+      },
+    })
+    cleanups.push(() => gateway.close())
+    const endpoint = gateway.endpoint('demo')
+
+    const locked = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    })
+    expect(locked.status).toBe(502)
+    expect(await locked.json()).toMatchObject({ ok: false, errorCode: 'keyring-unavailable' })
+    expect(gateway.lastError('demo')).toMatchObject({ code: 'keyring-unavailable', retryable: false })
+
+    errorToThrow = new SecretFormatError('Stored credential checksum verification failed', 'invalid')
+    const corrupt = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    })
+    expect(corrupt.status).toBe(401)
+    expect(await corrupt.json()).toMatchObject({ ok: false, errorCode: 'credential-missing' })
+    expect(gateway.lastError('demo')).toMatchObject({ code: 'credential-missing', retryable: false })
   })
 })
 

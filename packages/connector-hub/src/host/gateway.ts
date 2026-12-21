@@ -22,7 +22,7 @@ import {
   OAuthRefreshTransientError,
   type OAuthTokenRefresher,
 } from './oauth-refresh'
-import type { ApiKeySecret, OAuthSecret, SecretStore } from './secrets'
+import { KeyringUnavailableError, SecretFormatError, type ApiKeySecret, type OAuthSecret, type SecretStore } from './secrets'
 import { redactSensitiveText, safeErrorMessage } from './redact'
 
 export const GATEWAY_HEADER = 'X-Connector-Hub-Key'
@@ -331,6 +331,18 @@ export class CredentialGateway {
         })
         return
       }
+      if (error instanceof KeyringUnavailableError) {
+        const safe = safeErrorMessage(error, 300, activeSecrets)
+        if (routeId && !abort.signal.aborted) {
+          this.recordError(routeId, 'keyring-unavailable', false, safe, activeSecrets)
+        }
+        respondJson(response, 502, {
+          ok: false,
+          error: safe,
+          errorCode: 'keyring-unavailable',
+        })
+        return
+      }
       if (error instanceof OAuthRefreshPermanentError) {
         const safe = safeErrorMessage(error, 300, activeSecrets)
         const code: ConnectorErrorCode = error.code
@@ -628,7 +640,15 @@ export class CredentialGateway {
   ): Promise<OAuthSecret | undefined> {
     const auth = connector.auth
     if (auth.type === 'none') return undefined
-    const secret = await this.secrets.read(id)
+    let secret
+    try {
+      secret = await this.secrets.read(id)
+    } catch (error) {
+      if (error instanceof SecretFormatError) {
+        throw new GatewayHttpError(401, 'Stored credential is corrupted or unsupported', 'credential-missing')
+      }
+      throw error
+    }
     if (secret === null) throw new GatewayHttpError(401, 'Connector credential is missing', 'credential-missing')
 
     if (auth.type === 'oauth') {

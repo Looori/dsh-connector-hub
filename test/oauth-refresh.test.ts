@@ -12,7 +12,7 @@ import {
   OAuthTokenRefresher,
 } from '../packages/connector-hub/src/host/oauth-refresh'
 import { redactSensitiveText, safeErrorMessage } from '../packages/connector-hub/src/host/redact'
-import { MemorySecretStore } from '../packages/connector-hub/src/host/secrets'
+import { KeyringUnavailableError, MemorySecretStore, SecretFormatError } from '../packages/connector-hub/src/host/secrets'
 import { ConnectorHubService } from '../packages/connector-hub/src/host/service'
 import { ConnectorStore } from '../packages/connector-hub/src/host/store'
 import type { StoredConnector } from '../packages/connector-hub/src/shared/config'
@@ -339,6 +339,87 @@ describe('OAuth token refresh', () => {
     const resolved = await refresher.validSecret('notion', connector(server.origin))
     expect(resolved.tokens.access_token).toBe('access-fresh')
     expect(reauthCalls).toBe(0)
+  })
+
+  it('records keyring-unavailable without retrying when OS keyring fails during token persistence or read', async () => {
+    const server = await startOAuthFixtureServer()
+    const home = await temporaryHome()
+    cleanups.push(() => server.close())
+    const backing = new MemorySecretStore()
+    await backing.write('notion', secret({ expiresAt: NOW + 60_000 }))
+    let failWrite = true
+    let failRead = false
+    const refresher = new OAuthTokenRefresher({
+      secrets: {
+        read: async id => {
+          if (failRead) throw new KeyringUnavailableError('Keychain is locked')
+          return backing.read(id)
+        },
+        write: async (id, value) => {
+          if (failWrite) throw new KeyringUnavailableError('Windows Credential Manager access is denied')
+          return backing.write(id, value)
+        },
+        delete: id => backing.delete(id),
+      },
+      dshHome: home,
+      now: () => new Date(NOW),
+    })
+
+    await expect(refresher.validSecret('notion', connector(server.origin)))
+      .rejects.toMatchObject({ code: 'keyring-unavailable' })
+    expect(refresher.lastError('notion')?.code).toBe('keyring-unavailable')
+    expect(server.refreshRequests).toHaveLength(1)
+
+    failWrite = false
+    failRead = true
+    await expect(refresher.validSecret('notion', connector(server.origin)))
+      .rejects.toBeInstanceOf(KeyringUnavailableError)
+    expect(refresher.lastError('notion')?.code).toBe('keyring-unavailable')
+
+    failRead = false
+    await backing.write('notion', secret({ expiresAt: NOW + 3_600_000 }))
+    await refresher.validSecret('notion', connector(server.origin))
+    expect(refresher.lastError('notion')).toBeNull()
+  })
+
+  it('propagates KeyringUnavailableError during invalid_grant double-check and maps SecretFormatError to credential-missing', async () => {
+    const server = await startOAuthFixtureServer()
+    server.rejectRefresh = true
+    const home = await temporaryHome()
+    cleanups.push(() => server.close())
+    const backing = new MemorySecretStore()
+    const initial = secret({ expiresAt: NOW + 60_000 })
+    await backing.write('notion', initial)
+    let readCount = 0
+    let reauthCalls = 0
+    let mode: 'lock-on-recheck' | 'corrupt' = 'lock-on-recheck'
+    const refresher = new OAuthTokenRefresher({
+      secrets: {
+        read: async id => {
+          readCount += 1
+          if (mode === 'corrupt') throw new SecretFormatError('checksum mismatch', 'invalid')
+          if (mode === 'lock-on-recheck' && readCount >= 2) {
+            throw new KeyringUnavailableError('Keychain is locked')
+          }
+          return backing.read(id)
+        },
+        write: (id, value) => backing.write(id, value),
+        delete: id => backing.delete(id),
+      },
+      dshHome: home,
+      now: () => new Date(NOW),
+      onReauthRequired: () => { reauthCalls += 1 },
+    })
+
+    await expect(refresher.afterUnauthorized('notion', connector(server.origin), initial))
+      .rejects.toBeInstanceOf(KeyringUnavailableError)
+    expect(reauthCalls).toBe(0)
+    expect(refresher.lastError('notion')?.code).toBe('keyring-unavailable')
+
+    mode = 'corrupt'
+    await expect(refresher.validSecret('notion', connector(server.origin)))
+      .rejects.toMatchObject({ code: 'credential-missing' })
+    expect(refresher.lastError('notion')?.code).toBe('credential-missing')
   })
 })
 

@@ -20,6 +20,35 @@ export interface StableReadOptions<T> {
 }
 
 const LOCK_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+const WINDOWS_RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+
+export async function renameWithRetry(
+  from: string,
+  to: string,
+  options: {
+    platform?: NodeJS.Platform
+    renameImpl?: (source: string, target: string) => Promise<void>
+    maxAttempts?: number
+    baseDelayMs?: number
+  } = {},
+): Promise<void> {
+  const platform = options.platform ?? process.platform
+  const renameImpl = options.renameImpl ?? rename
+  const maxAttempts = platform === 'win32' ? Math.max(1, options.maxAttempts ?? 4) : 1
+  const baseDelayMs = options.baseDelayMs ?? 15
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      await renameImpl(from, to)
+      return
+    } catch (error) {
+      const retryable = platform === 'win32' && attempt + 1 < maxAttempts
+        && [...WINDOWS_RETRYABLE_RENAME_CODES].some(code => isErrorCode(error, code))
+      if (!retryable) throw error
+      await new Promise(resolveDelay => setTimeout(resolveDelay, baseDelayMs * (2 ** attempt)))
+    }
+  }
+}
 
 export async function writeAtomically(path: string, contents: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true })
@@ -32,7 +61,7 @@ export async function writeAtomically(path: string, contents: string): Promise<v
     } finally {
       await handle.close()
     }
-    await rename(temporary, path)
+    await renameWithRetry(temporary, path)
   } catch (error) {
     await unlink(temporary).catch(() => {})
     throw error

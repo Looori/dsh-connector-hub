@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ConnectorStore } from '../packages/connector-hub/src/host/store'
+import { renameWithRetry } from '../packages/connector-hub/src/host/atomic-file'
 import {
   ConnectorConfigError,
   emptyConnectorConfig,
@@ -206,6 +207,32 @@ describe('ConnectorStore', () => {
     await store.write(configWith('notion'))
     await rm(store.filePath)
     expect(await store.reloadIfChanged()).toEqual({ config: emptyConnectorConfig(), changed: true })
+  })
+
+  it('retries transient EPERM/EBUSY rename failures on Windows only', async () => {
+    let winAttempts = 0
+    await renameWithRetry('a.tmp', 'a.json', {
+      platform: 'win32',
+      baseDelayMs: 1,
+      renameImpl: async () => {
+        winAttempts += 1
+        if (winAttempts < 3) {
+          throw Object.assign(new Error('busy'), { code: winAttempts === 1 ? 'EPERM' : 'EBUSY' })
+        }
+      },
+    })
+    expect(winAttempts).toBe(3)
+
+    let posixAttempts = 0
+    await expect(renameWithRetry('a.tmp', 'a.json', {
+      platform: 'linux',
+      baseDelayMs: 1,
+      renameImpl: async () => {
+        posixAttempts += 1
+        throw Object.assign(new Error('perm'), { code: 'EPERM' })
+      },
+    })).rejects.toThrow('perm')
+    expect(posixAttempts).toBe(1)
   })
 })
 

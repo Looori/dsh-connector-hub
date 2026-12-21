@@ -30,7 +30,7 @@ import { maskAccountName } from './oauth-account'
 import type { OAuthTokenRefresher } from './oauth-refresh'
 import { OAuthManager, type OAuthAttemptView, type OAuthStartResult } from './oauth'
 import { redactUrl } from './redact'
-import type { ConnectorSecret, OAuthSecret, SecretStore } from './secrets'
+import { SecretFormatError, type ConnectorSecret, type OAuthSecret, type SecretStore } from './secrets'
 import type { SessionConnectorEnforcer } from './session-enforcement'
 import type { SessionPolicyStore } from './session-store'
 import type { ConnectorStore } from './store'
@@ -258,7 +258,14 @@ export class ConnectorHubService {
     probe: ConnectorProbeResult,
   ): Promise<ConnectorView> {
     const existing = getStoredConnector(config.connectors, id)
-    const previousSecret = existing ? await this.secrets.read(id) : null
+    let previousSecret: ConnectorSecret | null = null
+    if (existing) {
+      try {
+        previousSecret = await this.secrets.read(id)
+      } catch (error) {
+        if (!(error instanceof SecretFormatError)) throw error
+      }
+    }
     this.bumpConfiguration(id)
     if (existing && existing.remote.url !== candidate.remote.url) {
       this.gateway.clearDiscoveredTools?.(id)
@@ -624,10 +631,20 @@ export class ConnectorHubService {
           }
     }
     if (mount.status !== 'failed' || !mount.errorCode) return null
-    if (oauthError && oauthError.code === mount.errorCode) return oauthError
-    if (gatewayError && gatewayError.code === mount.errorCode) {
-      return { code: gatewayError.code, summary: gatewayError.summary, updatedAt: gatewayError.updatedAt }
+    const oauthMatch = oauthError && oauthError.code === mount.errorCode ? oauthError : null
+    const gatewayMatch = gatewayError && gatewayError.code === mount.errorCode
+      ? { code: gatewayError.code, summary: gatewayError.summary, updatedAt: gatewayError.updatedAt }
+      : null
+    if (oauthMatch && gatewayMatch) {
+      const oauthTs = Date.parse(oauthMatch.updatedAt)
+      const gatewayTs = Date.parse(gatewayMatch.updatedAt)
+      if (Number.isFinite(gatewayTs) && (!Number.isFinite(oauthTs) || gatewayTs > oauthTs)) {
+        return gatewayMatch
+      }
+      return oauthMatch
     }
+    if (oauthMatch) return oauthMatch
+    if (gatewayMatch) return gatewayMatch
     return {
       code: mount.errorCode,
       summary: mount.error ?? '',

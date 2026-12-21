@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { registerHostRoutes } from '../packages/connector-hub/src/host/routes'
 import { OAuthFlowError } from '../packages/connector-hub/src/host/oauth'
+import { KeyringUnavailableError } from '../packages/connector-hub/src/host/secrets'
 import { ConnectorHubError } from '../packages/connector-hub/src/host/service'
 
 describe('Host routes', () => {
@@ -230,6 +231,15 @@ describe('Host routes', () => {
       ok: false,
       error: 'Fixed OAuth callback port 43118 is already in use',
       errorCode: 'oauth-port-conflict',
+    })
+
+    service.remove.mockRejectedValueOnce(new KeyringUnavailableError('Keychain is locked'))
+    const lockedResp = await route.fetch(new Request('http://localhost', { method: 'POST', body: '{"id":"amap"}' }))
+    expect(lockedResp.status).toBe(502)
+    expect(await lockedResp.json()).toEqual({
+      ok: false,
+      error: 'OS keyring unavailable: Keychain is locked',
+      errorCode: 'keyring-unavailable',
     })
   })
 })

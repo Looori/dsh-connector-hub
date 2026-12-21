@@ -10,7 +10,7 @@ import type { StoredConnector } from '../shared/config'
 import { isTlsErrorText, type ConnectorDiagnostic, type ConnectorErrorCode } from '../shared/status'
 import { withFileLock } from './atomic-file'
 import { safeErrorMessage, scrubLiteralSecrets } from './redact'
-import type { OAuthSecret, SecretStore } from './secrets'
+import { KeyringUnavailableError, SecretFormatError, type OAuthSecret, type SecretStore } from './secrets'
 
 export const OAUTH_REFRESH_WINDOW_MS = 5 * 60 * 1000
 
@@ -58,7 +58,7 @@ export class OAuthTokenRefresher {
     const secret = await this.readOAuthSecret(id)
     if (!secret.tokens.refresh_token || secret.tokens.expires_at > this.now().getTime() + OAUTH_REFRESH_WINDOW_MS) {
       const priorCode = this.lastErrors.get(id)?.code
-      if (priorCode === 'oauth-refresh-failed' || priorCode === 'credential-missing') {
+      if (priorCode === 'oauth-refresh-failed' || priorCode === 'credential-missing' || priorCode === 'keyring-unavailable') {
         this.lastErrors.delete(id)
       }
       return secret
@@ -69,7 +69,7 @@ export class OAuthTokenRefresher {
   async afterUnauthorized(id: string, connector: StoredConnector, failed: OAuthSecret): Promise<OAuthSecret> {
     if (!failed.tokens.refresh_token) {
       return withFileLock(this.lockDirectory, id, async () => {
-        const latest = await this.readOAuthSecret(id)
+        const latest = await this.readOAuthSecret(id, [failed.tokens.access_token])
         if (latest.tokens.access_token !== failed.tokens.access_token) {
           this.lastErrors.delete(id)
           return latest
@@ -114,7 +114,7 @@ export class OAuthTokenRefresher {
     original: OAuthSecret,
   ): Promise<OAuthSecret> {
     return withFileLock(this.lockDirectory, id, async () => {
-      const latest = await this.readOAuthSecret(id)
+      const latest = await this.readOAuthSecret(id, [original.tokens.access_token, original.tokens.refresh_token])
       if (latest.tokens.access_token !== original.tokens.access_token) {
         this.lastErrors.delete(id)
         return latest
@@ -130,7 +130,17 @@ export class OAuthTokenRefresher {
         tokens = await this.refresh(connector, latest.tokens.refresh_token)
       } catch (error) {
         if (isInvalidGrant(error)) {
-          const current = await this.secrets.read(id).catch(() => null)
+          const current = await this.secrets.read(id).catch(readError => {
+            if (readError instanceof KeyringUnavailableError) {
+              this.recordError(
+                id,
+                'keyring-unavailable',
+                safeErrorMessage(readError, 300, [latest.tokens.access_token, latest.tokens.refresh_token]),
+              )
+              throw readError
+            }
+            return null
+          })
           if (current && 'tokens' in current && current.tokens.access_token !== latest.tokens.access_token) {
             this.lastErrors.delete(id)
             return current
@@ -164,8 +174,11 @@ export class OAuthTokenRefresher {
           300,
           [latest.tokens.access_token, latest.tokens.refresh_token, tokens.access_token, tokens.refresh_token],
         )}`
-        this.recordError(id, 'credential-missing', message)
-        throw new OAuthRefreshPermanentError(message, 'credential-missing')
+        const code: ConnectorErrorCode = error instanceof KeyringUnavailableError
+          ? 'keyring-unavailable'
+          : 'credential-missing'
+        this.recordError(id, code, message)
+        throw new OAuthRefreshPermanentError(message, code)
       }
       this.lastErrors.delete(id)
       return next
@@ -189,8 +202,25 @@ export class OAuthTokenRefresher {
     })
   }
 
-  private async readOAuthSecret(id: string): Promise<OAuthSecret> {
-    const secret = await this.secrets.read(id)
+  private async readOAuthSecret(
+    id: string,
+    knownSecrets: ReadonlyArray<string | undefined> = [],
+  ): Promise<OAuthSecret> {
+    let secret
+    try {
+      secret = await this.secrets.read(id)
+    } catch (error) {
+      if (error instanceof KeyringUnavailableError) {
+        this.recordError(id, 'keyring-unavailable', safeErrorMessage(error, 300, knownSecrets))
+        throw error
+      }
+      if (error instanceof SecretFormatError) {
+        const message = 'Stored credential is corrupted or unsupported'
+        this.recordError(id, 'credential-missing', message)
+        throw new OAuthRefreshPermanentError(message, 'credential-missing')
+      }
+      throw error
+    }
     if (!secret || !('tokens' in secret)) throw new Error('OAuth credential is missing or invalid')
     return secret
   }

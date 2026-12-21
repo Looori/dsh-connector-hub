@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { getStoredConnector } from '../shared/config'
@@ -27,7 +28,9 @@ export async function apply(ctx: Context, config: ConnectorHubConfig = {}): Prom
   await store.read()
   const sessionStore = new SessionPolicyStore(dshHome)
   await sessionStore.read()
-  const secrets = new KeychainSecretStore()
+  const secrets = new KeychainSecretStore(undefined, {
+    lockDirectory: resolve(dshHome, 'connector-hub', 'locks'),
+  })
   const reauthRequired = new Set<string>()
   let mounts: MountManager | undefined
   let gatewayRef: CredentialGateway | undefined

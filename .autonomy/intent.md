@@ -26,7 +26,7 @@ Make connecting DeepSeek Harness to high-value remote MCP services effortless, t
 - [x] Per-session connector toggles (`agent/created` + `agent.ctx.tools.restrict()`, `v0.5.0`, `ADR-008`).
 - [x] Per-connector on-demand tool loading (`toolLoading: 'eager' | 'on-demand'`) on DSH `>=0.3.0` with graceful `0.2.x` fallback, preserving gateway `toolPolicy` filtering, accurate gateway-vs-runtime tool counts, and `SessionConnectorEnforcer` `load_tools` / PTC session denial (`v0.6.0`, `ADR-009`, `ADR-010`).
 - [ ] OAuth 2.0 Client Credentials flow for short-lived enterprise MCP tokens.
-- [ ] Cross-platform keychain & test matrix (macOS, Linux, Windows with 2.5 KiB credential chunking).
+- [x] Cross-platform keychain & test matrix (macOS, Linux, Windows with 2.5 KiB credential chunking) (`v0.8.0`, `ADR-012`).
 - [x] Automatic startup reconnect with bounded backoff & actionable diagnostics (port conflict, refresh failure) (`v0.7.0`, `ADR-011`).
 - [ ] Controlled Bring-Your-Own (BYO) remote MCP connector sandbox with explicit trust badges.
 

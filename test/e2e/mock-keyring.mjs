@@ -24,6 +24,15 @@ export class Entry {
   }
 
   setPassword(password) {
+    const rawLimit = process.env.DSH_CONNECTOR_HUB_E2E_KEYCHAIN_MAX_BYTES
+    const maxBytes = rawLimit ? Number(rawLimit) : null
+    if (maxBytes !== null && Number.isFinite(maxBytes) && maxBytes > 0) {
+      const utf16Bytes = password.length * 2
+      const utf8Bytes = Buffer.byteLength(password, 'utf8')
+      if (utf16Bytes > maxBytes || utf8Bytes > maxBytes) {
+        throw new Error(`Windows ERROR_BAD_LENGTH (1783): The stub received bad data`)
+      }
+    }
     const store = readStore()
     store.set(this.key, password)
     writeStore(store)

@@ -1393,6 +1393,8 @@ function connectorActionableHint(connector: ConnectorView, t: Translate): string
       return t('oauthReauthRequiredHint')
     case 'credential-missing':
       return t('credentialMissingHint')
+    case 'keyring-unavailable':
+      return t('keyringUnavailableHint')
     case 'upstream-auth-failed':
       return t('upstreamAuthFailedHint')
     case 'upstream-unreachable':

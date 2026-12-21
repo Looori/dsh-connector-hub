@@ -2,13 +2,13 @@
 
 [English](README.md) · 简体中文
 
-DeepSeek Harness（DSH）的社区连接器插件。你可以在「连接器」标签页浏览精选目录、连接远程 MCP 服务，并将凭据保存在 macOS 钥匙串中。[DeepSeek Harness 项目](https://github.com/DeepSeek-AI/deepseek-harness)
+DeepSeek Harness（DSH）的社区连接器插件。你可以在「连接器」标签页浏览精选目录、连接远程 MCP 服务，并将凭据保存在系统钥匙串（macOS 钥匙串、Windows 凭据管理器、Linux Secret Service）中。[DeepSeek Harness 项目](https://github.com/DeepSeek-AI/deepseek-harness)
 
 **这是由社区维护的第三方插件。**
 
 ## 安装要求
 
-- macOS
+- macOS、Linux 或 Windows（超过 2 KiB 的凭据自动分片以兼容 Windows 凭据管理器 2.5 KiB 上限；CI 覆盖 Linux 端到端与 Windows 单测/构建，macOS 为本地发版前验证；Windows/Linux 桌面交互式钥匙串仍待真机验收）
 - DeepSeek Harness `>=0.2.1-rc.5 <0.4.0`
 
 ## 安装与使用
@@ -56,7 +56,7 @@ GitHub 使用设备授权，授权弹窗会显示一次性验证码。企查查�
 
 ## 凭据存储与网络行为
 
-- API Key 和 OAuth 令牌保存在 macOS 钥匙串中，服务名为 `dsh-connector-hub`，账户名为连接器 ID。
+- API Key 和 OAuth 令牌保存在系统钥匙串中，服务名为 `dsh-connector-hub`，账户名为连接器 ID；超过 2 KiB 的凭据自动按带 SHA-256 校验的分片写入，兼容 Windows 凭据管理器 2.5 KiB 上限，小凭据保持单条目向后兼容。
 - 普通配置保存在 `$DSH_HOME/connector-hub/connectors.json`（由各 profile 共享），按会话开关策略保存在 `$DSH_HOME/connector-hub/session-policies.json`（`0o600`，不包含凭据）。
 - 插件支持自动刷新 OAuth 访问令牌。Desktop 和 dsh web 同时运行时会协调刷新操作，避免使对方轮换后的刷新令牌失效。
 - MCP 客户端通过只监听本机回环地址的网关连接服务。网关在转发时注入凭据，MCP 客户端配置中不会写入这些凭据。
@@ -67,10 +67,9 @@ GitHub 使用设备授权，授权弹窗会显示一次性验证码。企查查�
 
 ## 一期限制
 
-- 仅支持 macOS。
 - 仅支持目录中的远程 Streamable HTTP MCP 服务。
 - 本插件不单独提供每次工具调用审批弹窗，可结合 DSH 原生工具审批及本插件的「工具权限」与按会话开关使用。
-- 如果 DSH 启动时服务不可用，请在服务恢复后点「重新挂载」。
+- 启动时遇到瞬态网络故障、超时或 HTTP 5xx 会自动进行有限次指数退避重连；耗尽或永久错误请点「重新挂载」。
 - 同名 MCP 服务的冲突提示仅在本插件挂载失败时显示。如果插件先挂载成功，随后手动配置的同名 MCP 客户端挂载失败，错误只会出现在 DSH 日志中。
 
 ## 开发

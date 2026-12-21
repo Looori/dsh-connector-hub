@@ -942,4 +942,19 @@ describe('connector hub browser UI', () => {
     expect(vi.mocked(api.listConnectors)).toHaveBeenCalledTimes(4)
     expect(api.getCatalog).not.toHaveBeenCalled()
   })
+
+  it('displays localized keyring-unavailable guidance without retry badge', async () => {
+    const locked = oauthView({
+      id: 'notion',
+      status: 'failed',
+      error: 'OS keyring unavailable: Keychain is locked',
+      errorCode: 'keyring-unavailable',
+      reconnect: null,
+      tools: [],
+    })
+    renderHub(apiFixture([locked]))
+    const row = await screen.findByTestId('mine-row-notion')
+    expect(within(row).getByText(zh.keyringUnavailableHint)).toBeTruthy()
+    expect(within(row).queryByText(/自动重连中/)).toBeNull()
+  })
 })
