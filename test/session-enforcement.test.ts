@@ -245,7 +245,7 @@ describe('SessionConnectorEnforcer with real DSH ToolRuntime (0.2.1-rc.5)', () =
     expect(h.enforcer.liveSessionTools('sess-sibling')).toEqual(['mcp__alpha__ping', 'mcp__beta__search'])
 
     // Simulate separate Host process mutating session-policies.json directly on disk
-    const peerStore = new SessionPolicyStore(h.sessionStore.filePath.replace(/\/connector-hub\/session-policies\.json$/, ''))
+    const peerStore = new SessionPolicyStore(dirname(dirname(h.sessionStore.filePath)))
     await peerStore.setConnectorEnabled('sess-sibling', 'alpha', false)
 
     // Without waiting for watcher/poll, the very next tool call in process A is blocked synchronously by guard()

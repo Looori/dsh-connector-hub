@@ -69,7 +69,9 @@ describe('SessionPolicyStore', () => {
     expect(await store.read()).toEqual(emptySessionPolicyConfig())
     await store.setConnectorEnabled('sess-1', 'github', false)
     const info = await stat(store.filePath)
-    expect(info.mode & 0o777).toBe(0o600)
+    if (process.platform !== 'win32') {
+      expect(info.mode & 0o777).toBe(0o600)
+    }
 
     expect(await peerStore.reloadIfChanged()).toMatchObject({
       changed: true,

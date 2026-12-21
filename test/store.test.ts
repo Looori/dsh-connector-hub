@@ -145,7 +145,9 @@ describe('ConnectorStore', () => {
 
     expect(await store.read()).toEqual(config)
     expect(JSON.parse(await readFile(store.filePath, 'utf8'))).toEqual(config)
-    expect((await stat(store.filePath)).mode & 0o777).toBe(0o600)
+    if (process.platform !== 'win32') {
+      expect((await stat(store.filePath)).mode & 0o777).toBe(0o600)
+    }
   })
 
   it('serializes concurrent read-modify-write updates without losing entries', async () => {
