@@ -112,4 +112,30 @@ describe('connector hub browser API', () => {
       id: 'amap', toolLoading: 'on-demand',
     })
   })
+
+  it('posts BYO custom connector creation to custom-connect', async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(Response.json({ id: 'byo-demo', source: 'custom', status: 'connected' }))
+    const api = createConnectorHubApi(fetchImpl)
+
+    await api.connectCustom({
+      id: 'byo-demo',
+      name: 'Demo MCP',
+      url: 'https://mcp.example.com/mcp',
+      auth: { type: 'api-key', in: 'header', name: 'Authorization', valueTemplate: 'Bearer ${value}' },
+      key: 'secret-token',
+      readOnly: true,
+      confirmTrust: true,
+    })
+
+    expect(fetchImpl.mock.calls[0][0]).toBe('api/connector-hub/custom-connect')
+    expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({
+      id: 'byo-demo',
+      name: 'Demo MCP',
+      url: 'https://mcp.example.com/mcp',
+      auth: { type: 'api-key', in: 'header', name: 'Authorization', valueTemplate: 'Bearer ${value}' },
+      key: 'secret-token',
+      readOnly: true,
+      confirmTrust: true,
+    })
+  })
 })

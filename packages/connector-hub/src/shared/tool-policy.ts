@@ -183,13 +183,13 @@ export function tokenizeToolName(name: string): string[] {
  */
 export function classifyToolReadOnly(
   tool: Pick<UpstreamToolSummary, 'name' | 'annotations'>,
-  options: { knownReadOnlyTools?: ReadonlySet<string> } = {},
+  options: { knownReadOnlyTools?: ReadonlySet<string>, untrustedAnnotations?: boolean } = {},
 ): ToolReadOnlyAssessment {
   const annotations = tool.annotations
   if (annotations?.destructiveHint === true) {
     return { readOnly: false, reason: 'annotation-destructive' }
   }
-  if (annotations?.readOnlyHint === true) {
+  if (!options.untrustedAnnotations && annotations?.readOnlyHint === true) {
     return { readOnly: true, reason: 'annotation-read-only' }
   }
   if (annotations?.readOnlyHint === false) {
@@ -255,9 +255,14 @@ export function evaluateToolPolicy(
     knownReadOnlyTools?: ReadonlySet<string>
     /** When false under readOnly mode, block unlisted/undiscovered tools fail-closed. */
     discovered?: boolean
+    /** When true (e.g. BYO custom servers), ignore server-asserted readOnlyHint=true. */
+    untrustedAnnotations?: boolean
   } = {},
 ): ToolPolicyEvaluation {
-  const assessment = classifyToolReadOnly(tool, { knownReadOnlyTools: options.knownReadOnlyTools })
+  const assessment = classifyToolReadOnly(tool, {
+    knownReadOnlyTools: options.knownReadOnlyTools,
+    untrustedAnnotations: options.untrustedAnnotations,
+  })
   if (policy?.disabledTools?.includes(tool.name)) {
     return { ...assessment, allowed: false, blockedBy: 'disabled' }
   }

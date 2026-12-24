@@ -17,6 +17,8 @@ export interface ProbeOptions {
   timeoutMs?: number
   now?: () => Date
   probe?: RemoteConfig['probe']
+  secrets?: ReadonlyArray<string | undefined>
+  sensitiveKeys?: ReadonlyArray<string | undefined>
 }
 
 /** Probe initialize + tools/list, plus an optional read-only tool, through the credential gateway. */
@@ -71,7 +73,7 @@ export async function probeConnector(
       durationMs: elapsedSince(started),
       tools: [],
       server: null,
-      error: safeErrorMessage(error),
+      error: safeErrorMessage(error, 300, options.secrets ?? [], options.sensitiveKeys ?? []),
     }
   } finally {
     if (timer) clearTimeout(timer)
@@ -99,14 +101,32 @@ export function probeOAuthConnector(
   return probeCandidateCredential(id, connector, secret, options)
 }
 
+/** Probe a keyless connector through an isolated gateway before persisting it. */
+export function probeNoneConnector(
+  id: string,
+  connector: StoredConnector,
+  options: ProbeOptions = {},
+): Promise<ConnectorProbeResult> {
+  return probeCandidateCredential(id, connector, null, options)
+}
+
 async function probeCandidateCredential(
   id: string,
   connector: StoredConnector,
-  secret: Parameters<MemorySecretStore['write']>[1],
+  secret: Parameters<MemorySecretStore['write']>[1] | null,
   options: ProbeOptions,
 ): Promise<ConnectorProbeResult> {
   const secrets = new MemorySecretStore()
-  await secrets.write(id, secret)
+  if (secret !== null) await secrets.write(id, secret)
+  const candidateSecrets: Array<string | undefined> = [...(options.secrets ?? [])]
+  if (secret !== null) {
+    if ('apiKey' in secret) candidateSecrets.push(secret.apiKey)
+    if ('tokens' in secret) candidateSecrets.push(secret.tokens.access_token, secret.tokens.refresh_token)
+  }
+  const sensitiveKeys: Array<string | undefined> = [
+    ...(options.sensitiveKeys ?? []),
+    ...(connector.auth.type === 'api-key' ? [connector.auth.name] : []),
+  ]
   const gateway = await CredentialGateway.start({
     getConnector: requested => requested === id ? connector : undefined,
     secrets,
@@ -116,6 +136,8 @@ async function probeCandidateCredential(
       && connector.toolPolicy?.disabledTools?.includes(connector.remote.probe.tool) === true
     return await probeConnector(id, gateway.endpoint(id), {
       ...options,
+      secrets: candidateSecrets,
+      sensitiveKeys,
       probe: probeDisabled ? undefined : connector.remote.probe,
     })
   } finally {

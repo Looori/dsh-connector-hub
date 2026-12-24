@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path'
 import bundledSnapshot from '../../catalog/index.json'
 import type { Catalog, CatalogConnector, LocalizedText } from '../shared/catalog'
 import { CONNECTOR_ID_PATTERN, parseConnectorConfig } from '../shared/config'
+import { CUSTOM_CONNECTOR_PREFIX } from '../shared/custom-connector'
 import { safeErrorMessage } from './redact'
 
 export const DEFAULT_CATALOG_URL = 'https://looori.github.io/dsh-connector-hub/catalog/v3/index.json'
@@ -125,7 +126,8 @@ export function parseCatalog(value: unknown): Catalog {
   if (!Array.isArray(value.connectors)) throw new Error('Catalog connectors must be an array')
   const ids = new Set<string>()
   for (const item of value.connectors) {
-    if (!isRecord(item) || typeof item.id !== 'string' || !CONNECTOR_ID_PATTERN.test(item.id)) {
+    if (!isRecord(item) || typeof item.id !== 'string' || !CONNECTOR_ID_PATTERN.test(item.id)
+      || item.id.startsWith(CUSTOM_CONNECTOR_PREFIX)) {
       throw new Error('Catalog connector has an invalid id')
     }
     if (ids.has(item.id)) throw new Error(`Catalog contains duplicate connector ${item.id}`)

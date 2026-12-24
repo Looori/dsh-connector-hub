@@ -1,4 +1,5 @@
 import { CONNECTOR_ID_PATTERN, type ToolLoadingMode } from './config'
+import type { ConnectorSource } from './custom-connector'
 import type { ConnectorStatus } from './status'
 import type { ConnectorToolPolicy } from './tool-policy'
 
@@ -20,6 +21,8 @@ export interface SessionPolicyConfig {
 
 export interface SessionConnectorItem {
   id: string
+  source?: ConnectorSource
+  customName?: string | null
   enabledInSession: boolean
   globallyEnabled: boolean
   status: ConnectorStatus

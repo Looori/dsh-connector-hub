@@ -1,4 +1,13 @@
 import type { AuthConfig, RemoteConfig } from './catalog'
+import {
+  CUSTOM_CONNECTOR_PREFIX,
+  isValidCustomConnectorId,
+  validateCustomMeta,
+  validateCustomRemoteUrl,
+  validateStoredCustomAuth,
+  type ConnectorSource,
+  type CustomConnectorMeta,
+} from './custom-connector'
 import { validateToolPolicy, type ConnectorToolPolicy } from './tool-policy'
 
 export const CONNECTOR_CONFIG_VERSION = 1
@@ -24,6 +33,8 @@ const FORBIDDEN_REMOTE_HEADERS = new Set([
 
 export interface StoredConnector {
   catalogRevision: string
+  source?: ConnectorSource
+  customMeta?: CustomConnectorMeta
   remote: RemoteConfig
   auth: AuthConfig
   enabled: boolean
@@ -116,6 +127,36 @@ export function parseConnectorConfig(
       && (typeof connector.auth.valueTemplate !== 'string'
         || connector.auth.valueTemplate.split('${value}').length !== 2)) {
       throw invalid(`${path}.auth.valueTemplate must contain exactly one \${value} placeholder`)
+    }
+    if (connector.source !== undefined && connector.source !== 'catalog' && connector.source !== 'custom') {
+      throw invalid(`${path}.source must be "catalog" or "custom"`)
+    }
+    if (id.startsWith(CUSTOM_CONNECTOR_PREFIX) && connector.source !== 'custom') {
+      throw invalid(`${path}: "byo-" connector ids require source "custom"`)
+    }
+    if (connector.source === 'custom') {
+      if (!isValidCustomConnectorId(id)) {
+        throw invalid(`${path}: custom connector id must match byo-<slug>`)
+      }
+      validateCustomMeta(connector.customMeta, `${path}.customMeta`, invalid)
+      validateStoredCustomAuth(connector.auth, path, invalid)
+      const queryAuthName = isRecord(connector.auth) && connector.auth.type === 'api-key'
+        && connector.auth.in === 'query' && typeof connector.auth.name === 'string'
+        ? connector.auth.name
+        : undefined
+      validateCustomRemoteUrl(
+        isRecord(connector.remote) ? connector.remote.url : undefined,
+        { queryAuthName },
+        message => invalid(`${path}.remote.url: ${message}`),
+      )
+      if (isRecord(connector.remote) && connector.remote.headers !== undefined) {
+        throw invalid(`${path}.remote.headers is not supported for custom connectors`)
+      }
+      if (isRecord(connector.remote) && connector.remote.probe !== undefined) {
+        throw invalid(`${path}.remote.probe is not supported for custom connectors`)
+      }
+    } else if (connector.customMeta !== undefined) {
+      throw invalid(`${path}.customMeta is only allowed for custom connectors`)
     }
     if (connector.toolPolicy !== undefined) {
       validateToolPolicy(connector.toolPolicy, `${path}.toolPolicy`, invalid)

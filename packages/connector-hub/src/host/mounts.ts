@@ -67,6 +67,8 @@ export interface MountManagerOptions {
   onChanged?: () => void
   /** Return false to suppress automatic startup reconnect (e.g., disabled or reauth required). */
   shouldRetry?: (id: string) => boolean
+  /** Optional secret resolver so mount errors scrub active credentials before truncating or logging. */
+  getSecrets?: (id: string) => Promise<ReadonlyArray<string | undefined>>
   retryPolicy?: MountRetryPolicyOptions
 }
 
@@ -74,6 +76,7 @@ interface MountEntry {
   id: string
   connector: StoredConnector
   fiber?: MountFiber
+  pendingFailure?: Promise<void>
   generation: number
   startErrorSeq: number
   mountedAt: string
@@ -143,6 +146,7 @@ export class MountManager {
   private readonly now: () => Date
   private readonly onChanged?: () => void
   private readonly shouldRetry: (id: string) => boolean
+  private readonly getSecrets?: (id: string) => Promise<ReadonlyArray<string | undefined>>
   private readonly retryPolicy: ResolvedRetryPolicy
   private readonly mounts = new Map<string, MountEntry>()
   private queue: Promise<void> = Promise.resolve()
@@ -157,6 +161,7 @@ export class MountManager {
     this.now = options.now ?? (() => new Date())
     this.onChanged = options.onChanged
     this.shouldRetry = options.shouldRetry ?? (() => true)
+    this.getSecrets = options.getSecrets
     this.retryPolicy = resolveRetryPolicy(options.retryPolicy)
   }
 
@@ -193,6 +198,7 @@ export class MountManager {
       await this.unmountInternal(id)
       const entry = this.mountInternal(id, connector, { autoRetry: false, retryAttempts: 0 })
       await settle(entry.fiber)
+      if (entry.pendingFailure) await entry.pendingFailure
       return this.snapshot(id, connector)
     })
   }
@@ -295,18 +301,40 @@ export class MountManager {
         },
         (error: unknown) => {
           if (this.mounts.get(id) !== entry) return
-          this.handleMountFailure(entry, error, true)
+          const failure = this.handleMountFailure(entry, error, true)
+          if (failure) entry.pendingFailure = failure
         },
       )
     } catch (error) {
-      this.handleMountFailure(entry, error, false)
+      const failure = this.handleMountFailure(entry, error, false)
+      if (failure) entry.pendingFailure = failure
     }
     return entry
   }
 
-  private handleMountFailure(entry: MountEntry, error: unknown, notify: boolean): void {
+  private handleMountFailure(entry: MountEntry, error: unknown, notify: boolean): Promise<void> | undefined {
+    const sensitiveKeys = entry.connector.auth.type === 'api-key' ? [entry.connector.auth.name] : []
+    if (!this.getSecrets || entry.connector.auth.type === 'none') {
+      this.applyMountFailure(entry, error, notify, [], sensitiveKeys)
+      return undefined
+    }
+    return this.getSecrets(entry.id)
+      .catch(() => [] as ReadonlyArray<string | undefined>)
+      .then(activeSecrets => {
+        if (this.mounts.get(entry.id) !== entry) return
+        this.applyMountFailure(entry, error, notify, activeSecrets, sensitiveKeys)
+      })
+  }
+
+  private applyMountFailure(
+    entry: MountEntry,
+    error: unknown,
+    notify: boolean,
+    activeSecrets: ReadonlyArray<string | undefined>,
+    sensitiveKeys: ReadonlyArray<string | undefined>,
+  ): void {
     entry.settled = true
-    entry.error = safeErrorMessage(error)
+    entry.error = safeErrorMessage(error, 300, activeSecrets, sensitiveKeys)
     let classified: { code: ConnectorErrorCode | null, retryable: boolean }
     if (isLocalServerNameConflict(entry.error)) {
       classified = { code: 'server-name-conflict', retryable: false }

@@ -6,13 +6,14 @@ export function catalogUpdates(config: ConnectorConfig, catalog: Catalog): Catal
   const catalogIds = new Set(catalog.connectors.map(item => item.id))
   for (const item of catalog.connectors) {
     const stored = getStoredConnector(config.connectors, item.id)
-    if (!stored) continue
+    if (!stored || stored.source === 'custom') continue
     const fields: string[] = []
     compareValues(stored.remote, item.remote, 'remote', fields)
     compareValues(stored.auth, item.auth, 'auth', fields)
     if (fields.length > 0) updates.push({ id: item.id, kind: 'changed', fields: fields.sort() })
   }
-  for (const id of Object.keys(config.connectors)) {
+  for (const [id, stored] of Object.entries(config.connectors)) {
+    if (stored.source === 'custom') continue
     if (!catalogIds.has(id)) updates.push({ id, kind: 'removed', fields: [] })
   }
   return updates

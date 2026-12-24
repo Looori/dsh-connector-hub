@@ -363,4 +363,33 @@ describe('SessionConnectorsControl', () => {
     expect(row.textContent).toContain('On-demand')
     expect(row.textContent).toContain('12 tools (on-demand · 1 loader)')
   })
+
+  it('shows Custom and Unverified trust badges for BYO connectors', async () => {
+    const user = userEvent.setup()
+    const api = createMockApi({
+      sessionId: 's-byo',
+      inheritedFrom: null,
+      liveTools: ['mcp__byo-team__list_docs'],
+      connectors: [{
+        id: 'byo-team',
+        source: 'custom',
+        customName: 'Team Internal MCP',
+        enabledInSession: true,
+        globallyEnabled: true,
+        status: 'connected',
+        toolPolicy: { readOnly: true },
+        tools: ['mcp__byo-team__list_docs'],
+        availableToolCount: 1,
+      }],
+    })
+    render(createElement(SessionConnectorsControl, {
+      sessionId: 's-byo', t, api, resolveText: text => text.en,
+    }))
+    await user.click(await screen.findByTestId('session-connectors-trigger'))
+    const row = screen.getByTestId('session-connector-row-byo-team')
+    expect(row.textContent).toContain('Team Internal MCP')
+    expect(row.textContent).toContain('Custom')
+    expect(row.textContent).toContain('Unverified')
+    expect(row.textContent).toContain('Read-only')
+  })
 })

@@ -28,7 +28,7 @@ Make connecting DeepSeek Harness to high-value remote MCP services effortless, t
 - [ ] OAuth 2.0 Client Credentials flow for short-lived enterprise MCP tokens.
 - [x] Cross-platform keychain & test matrix (macOS, Linux, Windows with 2.5 KiB credential chunking) (`v0.8.0`, `ADR-012`).
 - [x] Automatic startup reconnect with bounded backoff & actionable diagnostics (port conflict, refresh failure) (`v0.7.0`, `ADR-011`).
-- [ ] Controlled Bring-Your-Own (BYO) remote MCP connector sandbox with explicit trust badges.
+- [x] Controlled Bring-Your-Own (BYO) remote MCP connector sandbox with explicit trust badges (`v0.9.0`, `ADR-013`).
 
 ### Horizon 3 — Self-Growing Ecosystem
 - [ ] Tiered catalog (`preview` / `verified`) with automated community PR verification.

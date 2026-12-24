@@ -168,8 +168,11 @@ export function SessionConnectorsControl({
             ) : (
               <div style={styles.list}>
                 {state.connectors.map(item => {
-                  const catalogItem = catalog?.catalog.connectors.find(c => c.id === item.id)
-                  const name = catalogItem ? resolveText(catalogItem.name) : item.id
+                  const isCustom = item.source === 'custom'
+                  const catalogItem = isCustom ? undefined : catalog?.catalog.connectors.find(c => c.id === item.id)
+                  const name = isCustom
+                    ? (item.customName ?? item.id)
+                    : (catalogItem ? resolveText(catalogItem.name) : item.id)
                   const runtimeCount = item.runtimeToolCount ?? item.tools.length
                   const gatewayCount = item.gatewayToolCount ?? item.availableToolCount
                   const isOnDemand = item.effectiveToolLoading === 'on-demand'
@@ -193,6 +196,8 @@ export function SessionConnectorsControl({
                         <div style={styles.rowTitle}>
                           <strong>{name}</strong>
                           <ConnectorStatusTag status={item.status} t={t} />
+                          {isCustom && <Tag tone="warning">{t('customBadge')}</Tag>}
+                          {isCustom && <Tag tone="danger">{t('unverifiedBadge')}</Tag>}
                           {isOnDemand && <Tag tone="info">{t('onDemandBadge')}</Tag>}
                           {item.toolPolicy?.readOnly && <Tag tone="info">{t('readOnlyBadge')}</Tag>}
                         </div>

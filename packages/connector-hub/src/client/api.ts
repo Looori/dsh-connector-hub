@@ -1,5 +1,6 @@
 import type { CatalogUpdate } from '../shared/catalog'
 import type { ToolLoadingMode } from '../shared/config'
+import type { CustomConnectorInput } from '../shared/custom-connector'
 import type { EntryPlacement } from '../shared/entry-placement'
 import type { SessionConnectorsResponse } from '../shared/session-policy'
 import { isConnectorErrorCode, type ConnectorErrorCode } from '../shared/status'
@@ -16,6 +17,7 @@ export interface ConnectorHubApi {
   refreshCatalog(): Promise<CatalogResponse>
   listConnectors(): Promise<ConnectorView[]>
   connectApiKey(id: string, key?: string, options?: CatalogUpdateApplicationOptions): Promise<ConnectorView>
+  connectCustom(input: CustomConnectorInput): Promise<ConnectorView>
   startOAuth(id: string, options?: CatalogUpdateApplicationOptions): Promise<OAuthStartResult>
   oauthStatus(attemptId: string): Promise<OAuthAttemptView>
   cancelOAuth(attemptId: string): Promise<{ cancelled: true }>
@@ -78,6 +80,7 @@ export function createConnectorHubApi(
     getEntryPlacement: signal => request('entry-placement', { signal, cache: 'no-store' }),
     saveEntryPlacement: placement => post('set-entry-placement', { placement }),
     connectApiKey: (id, key, options) => post<ConnectorView>('api-key-connect', { id, key, ...options }),
+    connectCustom: input => post<ConnectorView>('custom-connect', { ...input }),
     startOAuth: (id, options) => post<OAuthStartResult>('oauth-start', { id, ...options }),
     oauthStatus: attemptId => post<OAuthAttemptView>('oauth-status', { attemptId }),
     cancelOAuth: attemptId => post<{ cancelled: true }>('oauth-cancel', { attemptId }),

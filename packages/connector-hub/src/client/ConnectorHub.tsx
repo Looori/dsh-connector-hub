@@ -12,6 +12,14 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ApiKeyAuth, CatalogConnector, LocalizedText } from '../shared/catalog'
 import type { ToolLoadingMode } from '../shared/config'
+import {
+  CUSTOM_CONNECTOR_PREFIX,
+  isSafeHttpsUrl,
+  isValidCustomConnectorId,
+  previewOrigin,
+  type ConnectorSource,
+  type CustomConnectorAuthInput,
+} from '../shared/custom-connector'
 import type { ConnectorView } from '../host/service'
 import { ConnectorHubApiError, createConnectorHubApi, type CatalogResponse, type ConnectorHubApi } from './api'
 import type { LocaleKey, Translate } from './locales'
@@ -34,6 +42,8 @@ type KeyMode = 'add' | 'replace'
 interface AuthorizationTarget {
   connector: CatalogConnector
   mode: KeyMode
+  source?: ConnectorSource
+  origin?: string | null
   applyCatalogUpdate?: boolean
 }
 
@@ -74,10 +84,11 @@ export function ConnectorHub({
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const [menuId, setMenuId] = useState<string | null>(null)
   const [keyTarget, setKeyTarget] = useState<AuthorizationTarget | null>(null)
+  const [customModalOpen, setCustomModalOpen] = useState(false)
   const [oauthTarget, setOauthTarget] = useState<AuthorizationTarget | null>(null)
   const [catalogUpdateTarget, setCatalogUpdateTarget] = useState<CatalogUpdateTarget | null>(null)
   const [toolPolicyTarget, setToolPolicyTarget] = useState<{ connector: ConnectorView, name: string } | null>(null)
-  const [removeTarget, setRemoveTarget] = useState<CatalogConnector | null>(null)
+  const [removeTarget, setRemoveTarget] = useState<{ connector: CatalogConnector, source: ConnectorSource } | null>(null)
   const [toast, setToast] = useState<{ id: number, text: string } | null>(null)
   const toastSequence = useRef(0)
   const refreshSequence = useRef(0)
@@ -85,7 +96,7 @@ export function ConnectorHub({
   const reconnectPollRef = useRef<{ key: string | null, staleAttempts: number }>({ key: null, staleAttempts: 0 })
   const busyIdRef = useRef<string | null>(null)
   const modalOpenRef = useRef(false)
-  modalOpenRef.current = keyTarget !== null || oauthTarget !== null
+  modalOpenRef.current = keyTarget !== null || customModalOpen || oauthTarget !== null
     || catalogUpdateTarget !== null || toolPolicyTarget !== null || removeTarget !== null
 
   const showToast = useCallback((text: string) => {
@@ -275,6 +286,7 @@ export function ConnectorHub({
               catalog={catalog}
               connectors={connectors}
               resolveText={resolveText}
+              onAddCustom={() => setCustomModalOpen(true)}
               onAdd={connector => {
                 const target = { connector, mode: 'add' as const }
                 if (connector.auth.type === 'oauth') setOauthTarget(target)
@@ -296,12 +308,24 @@ export function ConnectorHub({
           {connectors.length === 0 ? (
             <div style={styles.empty}>
               <span>{t('emptyMine')}</span>
-              <Button variant="primary" onClick={() => setPage('discover')}>{t('goDiscover')}</Button>
+              <div style={styles.emptyActions}>
+                <Button variant="primary" onClick={() => setPage('discover')}>{t('goDiscover')}</Button>
+                <Button variant="outline" onClick={() => setCustomModalOpen(true)}>{t('addCustomConnector')}</Button>
+              </div>
             </div>
           ) : (
             <div style={styles.list}>
+              <div style={styles.mineToolbar}>
+                <Button size="sm" variant="outline" onClick={() => setCustomModalOpen(true)}>
+                  {t('addCustomConnector')}
+                </Button>
+              </div>
               {connectors.map(connector => {
-                const catalogItem = catalog?.catalog.connectors.find(item => item.id === connector.id)
+                const isCustom = connector.source === 'custom'
+                const catalogItem = isCustom ? undefined : catalog?.catalog.connectors.find(item => item.id === connector.id)
+                const displayName = isCustom
+                  ? (connector.customMeta?.name ?? connector.id)
+                  : (catalogItem ? resolveText(catalogItem.name) : connector.id)
                 return (
                   <MineRow
                     key={connector.id}
@@ -332,13 +356,18 @@ export function ConnectorHub({
                         setCatalogUpdateTarget({ connector, catalogItem })
                       }
                     }}
-                    onReplaceKey={() => setKeyTarget({ connector: catalogItemFromView(connector), mode: 'replace' })}
-                    onReauthorize={() => setOauthTarget({ connector: catalogItemFromView(connector), mode: 'replace' })}
-                    onToolPermissions={() => setToolPolicyTarget({
-                      connector,
-                      name: catalogItem ? resolveText(catalogItem.name) : connector.id,
+                    onReplaceKey={() => setKeyTarget({
+                      connector: catalogItemFromView(connector),
+                      mode: 'replace',
+                      source: connector.source,
+                      origin: previewOrigin(connector.remote.url),
                     })}
-                    onRemove={() => setRemoveTarget(catalogItem ?? catalogItemFromView(connector))}
+                    onReauthorize={() => setOauthTarget({ connector: catalogItemFromView(connector), mode: 'replace' })}
+                    onToolPermissions={() => setToolPolicyTarget({ connector, name: displayName })}
+                    onRemove={() => setRemoveTarget({
+                      connector: catalogItem ?? catalogItemFromView(connector),
+                      source: connector.source,
+                    })}
                   />
                 )
               })}
@@ -369,12 +398,27 @@ export function ConnectorHub({
           }}
         />
       )}
+      {customModalOpen && (
+        <CustomConnectorModal
+          t={t}
+          api={api}
+          onClose={() => setCustomModalOpen(false)}
+          onAdded={async () => {
+            setCustomModalOpen(false)
+            setPage('mine')
+            showToast(t('customAddedToast'))
+            await refresh()
+          }}
+        />
+      )}
       {keyTarget !== null && (
         <ApiKeyModal
           key={`${keyTarget.connector.id}:${keyTarget.mode}`}
           t={t}
           connector={keyTarget.connector}
           mode={keyTarget.mode}
+          source={keyTarget.source}
+          origin={keyTarget.origin}
           resolveText={resolveText}
           onClose={() => setKeyTarget(null)}
           onSave={saveKey}
@@ -417,7 +461,8 @@ export function ConnectorHub({
       {removeTarget !== null && (
         <RemoveModal
           t={t}
-          connector={removeTarget}
+          connector={removeTarget.connector}
+          source={removeTarget.source}
           resolveText={resolveText}
           api={api}
           onClose={() => setRemoveTarget(null)}
@@ -441,9 +486,10 @@ interface DiscoverPageProps {
   connectors: ConnectorView[]
   resolveText: (text: LocalizedText) => string
   onAdd: (connector: CatalogConnector) => void
+  onAddCustom: () => void
 }
 
-function DiscoverPage({ t, catalog, connectors, resolveText, onAdd }: DiscoverPageProps): ReactNode {
+function DiscoverPage({ t, catalog, connectors, resolveText, onAdd, onAddCustom }: DiscoverPageProps): ReactNode {
   const [search, setSearch] = useState('')
   const searchTerms = normalizeSearchText(search).split(/\s+/).filter(Boolean)
   const items = catalog.catalog.connectors
@@ -454,15 +500,22 @@ function DiscoverPage({ t, catalog, connectors, resolveText, onAdd }: DiscoverPa
   const added = new Set(connectors.map(item => item.id))
   return (
     <div style={styles.discoverContent}>
-      <Input
-        type="search"
-        aria-label={t('searchConnectors')}
-        placeholder={t('searchConnectors')}
-        autoComplete="off"
-        spellCheck={false}
-        value={search}
-        onChange={event => setSearch(event.target.value)}
-      />
+      <div style={styles.discoverToolbar}>
+        <div style={styles.grow}>
+          <Input
+            type="search"
+            aria-label={t('searchConnectors')}
+            placeholder={t('searchConnectors')}
+            autoComplete="off"
+            spellCheck={false}
+            value={search}
+            onChange={event => setSearch(event.target.value)}
+          />
+        </div>
+        <Button variant="outline" onClick={onAddCustom} data-testid="add-custom-connector-button">
+          {t('addCustomConnector')}
+        </Button>
+      </div>
       {results.length === 0 ? (
         <div role="status" style={styles.empty}>{t('noSearchResults')}</div>
       ) : (
@@ -526,10 +579,13 @@ interface MineRowProps {
 
 function MineRow(props: MineRowProps): ReactNode {
   const { t, connector, catalogItem, resolveText } = props
-  const name = catalogItem ? resolveText(catalogItem.name) : connector.id
+  const isCustom = connector.source === 'custom'
+  const name = isCustom
+    ? (connector.customMeta?.name ?? connector.id)
+    : (catalogItem ? resolveText(catalogItem.name) : connector.id)
   const apiKey = connector.auth.type === 'api-key'
   const oauth = connector.auth.type === 'oauth'
-  const hasCatalogUpdate = connector.catalogUpdate?.kind === 'changed'
+  const hasCatalogUpdate = !isCustom && connector.catalogUpdate?.kind === 'changed'
   const availableTools = connector.availableTools ?? []
   const allowedGatewayTools = availableTools.filter(tool => tool.allowed)
   const configuredToolLoading = connector.toolLoading ?? 'eager'
@@ -570,6 +626,8 @@ function MineRow(props: MineRowProps): ReactNode {
         collapsedContent={(
           <span style={styles.rowSummary}>
             <ConnectorStatusTag status={connector.status} t={t} />
+            {isCustom && <Tag tone="warning">{t('customBadge')}</Tag>}
+            {isCustom && <Tag tone="danger">{t('unverifiedBadge')}</Tag>}
             {reconnect?.scheduled && (
               <Tag tone="warning">
                 {t('reconnectingBadge')
@@ -585,8 +643,8 @@ function MineRow(props: MineRowProps): ReactNode {
             {blockedCount > 0 && (
               <Tag tone="neutral">{t('toolsBlockedBadge').replace('{count}', String(blockedCount))}</Tag>
             )}
-            {connector.catalogUpdate?.kind === 'changed' && <Tag tone="warning">{t('catalogUpdateAvailable')}</Tag>}
-            {connector.catalogUpdate?.kind === 'removed' && <Tag tone="neutral">{t('catalogRemoved')}</Tag>}
+            {!isCustom && connector.catalogUpdate?.kind === 'changed' && <Tag tone="warning">{t('catalogUpdateAvailable')}</Tag>}
+            {!isCustom && connector.catalogUpdate?.kind === 'removed' && <Tag tone="neutral">{t('catalogRemoved')}</Tag>}
             {connector.account && <span style={styles.muted}>{connector.account}</span>}
             {connector.status === 'failed' && connector.enabled && (
               <Button size="sm" variant="outline" disabled={props.busy} onClick={event => {
@@ -634,6 +692,18 @@ function MineRow(props: MineRowProps): ReactNode {
         )}
       >
         <dl style={styles.details}>
+          {isCustom && (
+            <>
+              <dt>{t('customSourceLabel')}</dt>
+              <dd>{t('customSourceValue')}</dd>
+            </>
+          )}
+          {isCustom && connector.customMeta?.description && (
+            <>
+              <dt>{t('customDescriptionLabel')}</dt>
+              <dd>{connector.customMeta.description}</dd>
+            </>
+          )}
           <dt>{t('toolLoadingLabel')}</dt>
           <dd>
             {effectiveToolLoading === 'on-demand'
@@ -1064,12 +1134,14 @@ interface ApiKeyModalProps {
   t: Translate
   connector: CatalogConnector
   mode: KeyMode
+  source?: ConnectorSource
+  origin?: string | null
   resolveText: (text: LocalizedText) => string
   onClose: () => void
   onSave: (key: string) => Promise<void>
 }
 
-function ApiKeyModal({ t, connector, mode, resolveText, onClose, onSave }: ApiKeyModalProps): ReactNode {
+function ApiKeyModal({ t, connector, mode, source, origin, resolveText, onClose, onSave }: ApiKeyModalProps): ReactNode {
   const [key, setKey] = useState('')
   const [visible, setVisible] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -1106,6 +1178,19 @@ function ApiKeyModal({ t, connector, mode, resolveText, onClose, onSave }: ApiKe
       )}
     >
       <form onSubmit={event => { event.preventDefault(); if (key && !busy) void save() }} style={styles.form}>
+        {source === 'custom' && (
+          <div role="note" style={styles.warningBox}>
+            <div style={styles.tags}>
+              <Tag tone="warning">{t('customBadge')}</Tag>
+              <Tag tone="danger">{t('unverifiedBadge')}</Tag>
+            </div>
+            {origin && (
+              <strong data-testid="api-key-origin-preview">
+                {t('customTargetOrigin').replace('{origin}', origin)}
+              </strong>
+            )}
+          </div>
+        )}
         <label htmlFor="connector-hub-api-key" style={styles.label}>{resolveText(auth.label)}</label>
         <div style={styles.keyInput}>
           <Input
@@ -1123,7 +1208,9 @@ function ApiKeyModal({ t, connector, mode, resolveText, onClose, onSave }: ApiKe
             {visible ? t('hideKey') : t('showKey')}
           </Button>
         </div>
-        <a href={auth.helpUrl} target="_blank" rel="noreferrer">{t('howToGet')}</a>
+        {isSafeHttpsUrl(auth.helpUrl) && (
+          <a href={auth.helpUrl} target="_blank" rel="noreferrer">{t('howToGet')}</a>
+        )}
         {error !== null && <div role="alert" style={styles.error}>{error}</div>}
       </form>
     </Modal>
@@ -1219,6 +1306,15 @@ function ToolPolicyModal({ t, connector, name, api, onClose, onSaved }: ToolPoli
       )}
     >
       <div style={styles.form}>
+        {connector.source === 'custom' && (
+          <div role="note" style={styles.warningBox}>
+            <div style={styles.tags}>
+              <Tag tone="warning">{t('customBadge')}</Tag>
+              <Tag tone="danger">{t('unverifiedBadge')}</Tag>
+            </div>
+            <div>{t('customSourceValue')}</div>
+          </div>
+        )}
         <div style={styles.policyToggleRow}>
           <div style={styles.grow}>
             <div><strong>{t('readOnlyGuardrail')}</strong></div>
@@ -1287,13 +1383,14 @@ function ToolPolicyModal({ t, connector, name, api, onClose, onSaved }: ToolPoli
 interface RemoveModalProps {
   t: Translate
   connector: CatalogConnector
+  source?: ConnectorSource
   resolveText: (text: LocalizedText) => string
   api: ConnectorHubApi
   onClose: () => void
   onRemoved: () => Promise<void>
 }
 
-function RemoveModal({ t, connector, resolveText, api, onClose, onRemoved }: RemoveModalProps): ReactNode {
+function RemoveModal({ t, connector, source, resolveText, api, onClose, onRemoved }: RemoveModalProps): ReactNode {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -1324,7 +1421,246 @@ function RemoveModal({ t, connector, resolveText, api, onClose, onRemoved }: Rem
         </div>
       )}
     >
+      {source === 'custom' && (
+        <div style={styles.tags}>
+          <Tag tone="warning">{t('customBadge')}</Tag>
+          <Tag tone="danger">{t('unverifiedBadge')}</Tag>
+        </div>
+      )}
       {error !== null && <div role="alert" style={styles.error}>{error}</div>}
+    </Modal>
+  )
+}
+
+type CustomAuthMode = 'bearer' | 'header' | 'query' | 'none'
+
+interface CustomConnectorModalProps {
+  t: Translate
+  api: ConnectorHubApi
+  onClose: () => void
+  onAdded: () => Promise<void>
+}
+
+function CustomConnectorModal({ t, api, onClose, onAdded }: CustomConnectorModalProps): ReactNode {
+  const [slug, setSlug] = useState('')
+  const [name, setName] = useState('')
+  const [description, setDescription] = useState('')
+  const [url, setUrl] = useState('')
+  const [authMode, setAuthMode] = useState<CustomAuthMode>('bearer')
+  const [authParamName, setAuthParamName] = useState('Authorization')
+  const [key, setKey] = useState('')
+  const [showKey, setShowKey] = useState(false)
+  const [readOnly, setReadOnly] = useState(true)
+  const [confirmTrust, setConfirmTrust] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const normalizedId = `${CUSTOM_CONNECTOR_PREFIX}${slug.trim().toLowerCase()}`
+  const idValid = isValidCustomConnectorId(normalizedId)
+  const originPreview = previewOrigin(url)
+  const needsKey = authMode !== 'none'
+  const canSubmit = !busy
+    && idValid
+    && name.trim().length > 0
+    && originPreview !== null
+    && (authMode === 'none' || authMode === 'bearer' || authParamName.trim().length > 0)
+    && (!needsKey || key.length > 0)
+    && confirmTrust
+
+  function changeAuthMode(next: CustomAuthMode): void {
+    setAuthMode(next)
+    if (next === 'bearer') setAuthParamName('Authorization')
+    else if (next === 'header') setAuthParamName('X-API-Key')
+    else if (next === 'query') setAuthParamName('key')
+    else setKey('')
+  }
+
+  async function save(): Promise<void> {
+    if (!canSubmit) return
+    setBusy(true)
+    setError(null)
+    let auth: CustomConnectorAuthInput
+    if (authMode === 'none') {
+      auth = { type: 'none' }
+    } else if (authMode === 'bearer') {
+      auth = { type: 'api-key', in: 'header', name: 'Authorization', valueTemplate: 'Bearer ${value}' }
+    } else if (authMode === 'header') {
+      auth = { type: 'api-key', in: 'header', name: authParamName.trim() }
+    } else {
+      auth = { type: 'api-key', in: 'query', name: authParamName.trim() }
+    }
+    try {
+      await api.connectCustom({
+        id: normalizedId,
+        name: name.trim(),
+        ...(description.trim().length > 0 ? { description: description.trim() } : {}),
+        url: url.trim(),
+        auth,
+        ...(needsKey ? { key } : {}),
+        readOnly,
+        confirmTrust: true,
+      })
+      setKey('')
+      await onAdded()
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={() => { if (!busy) onClose() }}
+      title={t('customModalTitle')}
+      description={t('customModalDescription')}
+      closeLabel={t('close')}
+      footer={(
+        <div style={styles.modalFooter}>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>{t('cancel')}</Button>
+          <Button variant="primary" disabled={!canSubmit} onClick={() => { void save() }}>
+            {busy ? t('saving') : t('saveConnect')}
+          </Button>
+        </div>
+      )}
+    >
+      <form onSubmit={event => { event.preventDefault(); void save() }} style={styles.customForm}>
+        <div role="note" style={styles.warningBox}>
+          <div>{t('customTrustWarning')}</div>
+          {originPreview !== null && (
+            <strong data-testid="custom-origin-preview">
+              {t('customTargetOrigin').replace('{origin}', originPreview)}
+            </strong>
+          )}
+        </div>
+
+        <label htmlFor="connector-hub-custom-slug" style={styles.label}>{t('customSlugLabel')}</label>
+        <div style={styles.slugRow}>
+          <code style={styles.slugPrefix}>{CUSTOM_CONNECTOR_PREFIX}</code>
+          <Input
+            id="connector-hub-custom-slug"
+            data-modal-autofocus
+            value={slug}
+            disabled={busy}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={t('customSlugPlaceholder')}
+            onChange={event => setSlug(event.target.value)}
+          />
+        </div>
+        <div style={styles.hint}>
+          {t('customToolPrefixHint').replace('{prefix}', `mcp__${idValid ? normalizedId : `${CUSTOM_CONNECTOR_PREFIX}<slug>`}__*`)}
+        </div>
+
+        <label htmlFor="connector-hub-custom-name" style={styles.label}>{t('customNameLabel')}</label>
+        <Input
+          id="connector-hub-custom-name"
+          value={name}
+          disabled={busy}
+          autoComplete="off"
+          placeholder={t('customNamePlaceholder')}
+          onChange={event => setName(event.target.value)}
+        />
+
+        <label htmlFor="connector-hub-custom-description" style={styles.label}>{t('customDescriptionLabel')}</label>
+        <Input
+          id="connector-hub-custom-description"
+          value={description}
+          disabled={busy}
+          autoComplete="off"
+          placeholder={t('customDescriptionPlaceholder')}
+          onChange={event => setDescription(event.target.value)}
+        />
+
+        <label htmlFor="connector-hub-custom-url" style={styles.label}>{t('customUrlLabel')}</label>
+        <Input
+          id="connector-hub-custom-url"
+          value={url}
+          disabled={busy}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder={t('customUrlPlaceholder')}
+          onChange={event => setUrl(event.target.value)}
+        />
+        <div style={styles.hint}>{t('customUrlHint')}</div>
+
+        <label htmlFor="connector-hub-custom-auth-mode" style={styles.label}>{t('customAuthModeLabel')}</label>
+        <select
+          id="connector-hub-custom-auth-mode"
+          value={authMode}
+          disabled={busy}
+          style={styles.select}
+          onChange={event => changeAuthMode(event.target.value as CustomAuthMode)}
+        >
+          <option value="bearer">{t('customAuthBearer')}</option>
+          <option value="header">{t('customAuthHeader')}</option>
+          <option value="query">{t('customAuthQuery')}</option>
+          <option value="none">{t('customAuthNone')}</option>
+        </select>
+
+        {(authMode === 'header' || authMode === 'query') && (
+          <>
+            <label htmlFor="connector-hub-custom-auth-name" style={styles.label}>
+              {t(authMode === 'header' ? 'customAuthNameHeaderLabel' : 'customAuthNameQueryLabel')}
+            </label>
+            <Input
+              id="connector-hub-custom-auth-name"
+              value={authParamName}
+              disabled={busy}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={event => setAuthParamName(event.target.value)}
+            />
+          </>
+        )}
+
+        {needsKey && (
+          <>
+            <label htmlFor="connector-hub-custom-api-key" style={styles.label}>{t('apiKey')}</label>
+            <div style={styles.keyInput}>
+              <Input
+                id="connector-hub-custom-api-key"
+                type={showKey ? 'text' : 'password'}
+                value={key}
+                disabled={busy}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={t('keyPlaceholder')}
+                onChange={event => setKey(event.target.value)}
+              />
+              <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setShowKey(value => !value)}>
+                {showKey ? t('hideKey') : t('showKey')}
+              </Button>
+            </div>
+          </>
+        )}
+
+        <div style={styles.policyToggleRow}>
+          <div style={styles.grow}>
+            <div><strong>{t('customReadOnlyLabel')}</strong></div>
+            <div style={styles.hint}>{t('customReadOnlyHint')}</div>
+          </div>
+          <Switch
+            checked={readOnly}
+            disabled={busy}
+            label={t('customReadOnlyLabel')}
+            onChange={setReadOnly}
+          />
+        </div>
+
+        <label style={styles.confirmRow}>
+          <input
+            type="checkbox"
+            checked={confirmTrust}
+            disabled={busy}
+            onChange={event => setConfirmTrust(event.target.checked)}
+          />
+          <span>{t('customConfirmTrust')}</span>
+        </label>
+
+        {error !== null && <div role="alert" style={styles.error}>{error}</div>}
+      </form>
     </Modal>
   )
 }
@@ -1342,13 +1678,15 @@ function authLabel(type: CatalogConnector['auth']['type'], t: Translate): string
 }
 
 function catalogItemFromView(view: ConnectorView): CatalogConnector {
+  const displayName = view.customMeta?.name ?? view.id
+  const description = view.customMeta?.description ?? ''
   return {
     id: view.id,
-    name: { zh: view.id, en: view.id },
-    description: { zh: '', en: '' },
+    name: { zh: displayName, en: displayName },
+    description: { zh: description, en: description },
     icon: '',
     homepage: '',
-    publisher: '',
+    publisher: view.source === 'custom' ? 'BYO' : '',
     official: false,
     remote: view.remote,
     auth: view.auth,
@@ -1397,6 +1735,8 @@ function connectorActionableHint(connector: ConnectorView, t: Translate): string
       return t('keyringUnavailableHint')
     case 'upstream-auth-failed':
       return t('upstreamAuthFailedHint')
+    case 'upstream-redirect-blocked':
+      return t('upstreamRedirectBlockedHint')
     case 'upstream-unreachable':
       return t('upstreamUnreachableHint')
     case 'upstream-timeout':
@@ -1415,6 +1755,9 @@ const styles = {
   page: { padding: 20, display: 'flex', flexDirection: 'column', gap: 16, color: 'var(--dsw-alias-label-primary)' },
   banner: { border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 10, padding: '10px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, color: 'var(--dsw-alias-label-secondary)' },
   discoverContent: { display: 'flex', flexDirection: 'column', gap: 12 },
+  discoverToolbar: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
+  mineToolbar: { display: 'flex', justifyContent: 'flex-end' },
+  emptyActions: { display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' },
   grid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 260px), 1fr))', gap: 16 },
   discoverFooter: {
     display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12,
@@ -1445,7 +1788,22 @@ const styles = {
   muted: sharedUiStyles.muted,
   error: sharedUiStyles.error,
   form: { display: 'flex', flexDirection: 'column', gap: 10 },
+  customForm: { display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 'min(62vh, 520px)', overflowY: 'auto', paddingRight: 4 },
   label: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13 },
   keyInput: { display: 'flex', alignItems: 'center', gap: 6 },
+  slugRow: { display: 'flex', alignItems: 'center', gap: 6 },
+  slugPrefix: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13, flexShrink: 0 },
+  warningBox: {
+    display: 'flex', flexDirection: 'column', gap: 6,
+    padding: '10px 12px', borderRadius: 8,
+    border: '1px solid var(--dsw-alias-state-warning-primary, var(--dsw-alias-border-l3))',
+    color: 'var(--dsw-alias-label-primary)', fontSize: 13,
+  },
+  select: {
+    height: 34, padding: '0 10px', borderRadius: 8,
+    border: '1px solid var(--dsw-alias-border-l3)',
+    background: 'transparent', color: 'var(--dsw-alias-label-primary)', fontSize: 13,
+  },
+  confirmRow: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--dsw-alias-label-primary)', cursor: 'pointer' },
   modalFooter: { display: 'flex', justifyContent: 'flex-end', gap: 8 },
 } satisfies Record<string, CSSProperties>

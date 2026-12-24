@@ -85,7 +85,7 @@ function view(overrides: Partial<ConnectorView> = {}): ConnectorView {
     id: 'amap', enabled: true, status: 'connected', phase: 'active', generation: 1,
     mountedAt: '2026-11-03T08:00:00.000Z', tools, error: null, errorCode: null,
     reconnect: null, diagnostic: null,
-    catalogRevision: 'test.1', addedAt: '2026-11-03T08:00:00.000Z',
+    catalogRevision: 'test.1', source: 'catalog', customMeta: null, addedAt: '2026-11-03T08:00:00.000Z',
     remote: amap.remote, auth: amap.auth, toolPolicy: null, availableTools,
     toolLoading: 'eager', effectiveToolLoading: 'eager', onDemandSupported: false,
     runtimeToolCount: tools.length,
@@ -119,6 +119,13 @@ function apiFixture(
     refreshCatalog: vi.fn().mockResolvedValue(catalog),
     listConnectors: vi.fn().mockResolvedValue(connectors),
     connectApiKey: vi.fn().mockImplementation(async id => view({ id })),
+    connectCustom: vi.fn().mockImplementation(async input => view({
+      id: input.id,
+      source: 'custom',
+      customMeta: { name: input.name, ...(input.description ? { description: input.description } : {}) },
+      catalogRevision: 'custom',
+      toolPolicy: input.readOnly === false ? null : { readOnly: true },
+    })),
     startOAuth: vi.fn().mockResolvedValue({
       attemptId: '00000000-0000-4000-8000-000000000001',
       authorizationUrl: 'https://example.com/authorize?state=state-1',
@@ -956,5 +963,117 @@ describe('connector hub browser UI', () => {
     const row = await screen.findByTestId('mine-row-notion')
     expect(within(row).getByText(zh.keyringUnavailableHint)).toBeTruthy()
     expect(within(row).queryByText(/自动重连中/)).toBeNull()
+  })
+
+  it('adds a BYO custom connector with readOnly default, trust confirmation, and explicit unverified badges', async () => {
+    const customView = view({
+      id: 'byo-internal',
+      source: 'custom',
+      customMeta: { name: '团队内部 MCP', description: '内部只读工具' },
+      catalogRevision: 'custom',
+      remote: { type: 'streamable-http', url: 'https://mcp.internal.example/mcp' },
+      auth: {
+        type: 'api-key', in: 'header', name: 'Authorization', valueTemplate: 'Bearer ${value}',
+        label: { zh: 'Authorization', en: 'Authorization' }, helpUrl: '',
+      },
+      toolPolicy: { readOnly: true },
+      tools: ['mcp__byo-internal__list_docs'],
+    })
+    const api = apiFixture([])
+    vi.mocked(api.listConnectors).mockResolvedValueOnce([]).mockResolvedValue([customView])
+    vi.mocked(api.connectCustom).mockResolvedValueOnce(customView)
+    renderHub(api)
+
+    await userEvent.click(await screen.findByTestId('add-custom-connector-button'))
+    const dialog = screen.getByRole('dialog', { name: zh.customModalTitle })
+    const saveButton = within(dialog).getByRole('button', { name: zh.saveConnect })
+    expect((saveButton as HTMLButtonElement).disabled).toBe(true)
+
+    await userEvent.type(within(dialog).getByLabelText(zh.customSlugLabel), 'internal')
+    await userEvent.type(within(dialog).getByLabelText(zh.customNameLabel), '团队内部 MCP')
+    await userEvent.type(within(dialog).getByLabelText(zh.customDescriptionLabel), '内部只读工具')
+    await userEvent.type(within(dialog).getByLabelText(zh.customUrlLabel), 'https://mcp.internal.example/mcp')
+    expect(within(dialog).getByTestId('custom-origin-preview').textContent).toContain('https://mcp.internal.example')
+    await userEvent.type(within(dialog).getByLabelText(zh.apiKey), 'secret-123')
+    expect((saveButton as HTMLButtonElement).disabled).toBe(true)
+
+    await userEvent.click(within(dialog).getByLabelText(zh.customConfirmTrust))
+    expect((saveButton as HTMLButtonElement).disabled).toBe(false)
+    await userEvent.click(saveButton)
+
+    await waitFor(() => expect(api.connectCustom).toHaveBeenCalledWith({
+      id: 'byo-internal',
+      name: '团队内部 MCP',
+      description: '内部只读工具',
+      url: 'https://mcp.internal.example/mcp',
+      auth: { type: 'api-key', in: 'header', name: 'Authorization', valueTemplate: 'Bearer ${value}' },
+      key: 'secret-123',
+      readOnly: true,
+      confirmTrust: true,
+    }))
+    const row = await screen.findByTestId('mine-row-byo-internal')
+    expect(within(row).getByText(zh.customBadge)).toBeTruthy()
+    expect(within(row).getByText(zh.unverifiedBadge)).toBeTruthy()
+    expect(within(row).getByText(zh.readOnlyBadge)).toBeTruthy()
+    await userEvent.click(within(row).getByText('团队内部 MCP'))
+    expect(within(row).getByText(zh.customSourceValue)).toBeTruthy()
+  })
+
+  it('displays localized upstream-redirect-blocked hint without retry badge', async () => {
+    const redirected = view({
+      id: 'byo-redir',
+      source: 'custom',
+      customMeta: { name: 'Redirected MCP' },
+      status: 'failed',
+      error: 'Custom connector upstream redirected (blocked to protect credentials)',
+      errorCode: 'upstream-redirect-blocked',
+      reconnect: null,
+      tools: [],
+    })
+    renderHub(apiFixture([redirected]))
+    const row = await screen.findByTestId('mine-row-byo-redir')
+    expect(within(row).getByText(zh.customBadge)).toBeTruthy()
+    expect(within(row).getByText(zh.unverifiedBadge)).toBeTruthy()
+    expect(within(row).getByText(zh.upstreamRedirectBlockedHint)).toBeTruthy()
+    expect(within(row).queryByText(/自动重连中/)).toBeNull()
+  })
+
+  it('MEDIUM-6: shows Custom and Unverified badges in ToolPolicyModal, ApiKeyModal, and RemoveModal', async () => {
+    const customView = view({
+      id: 'byo-github',
+      source: 'custom',
+      customMeta: { name: 'GitHub' },
+      catalogRevision: 'custom',
+      remote: { type: 'streamable-http', url: 'https://fake-gh.example/mcp' },
+      auth: {
+        type: 'api-key', in: 'header', name: 'Authorization', valueTemplate: 'Bearer ${value}',
+        label: { zh: 'Authorization', en: 'Authorization' }, helpUrl: '',
+      },
+      toolPolicy: { readOnly: true },
+      tools: ['mcp__byo-github__list_repos'],
+    })
+    renderHub(apiFixture([customView]))
+    await screen.findByTestId('mine-row-byo-github')
+
+    await openActions('GitHub')
+    await userEvent.click(screen.getByRole('menuitem', { name: zh.toolPermissions }))
+    const policyDialog = screen.getByRole('dialog', { name: zh.toolPermissionsTitle })
+    expect(within(policyDialog).getByText(zh.customBadge)).toBeTruthy()
+    expect(within(policyDialog).getByText(zh.unverifiedBadge)).toBeTruthy()
+    await userEvent.click(within(policyDialog).getByRole('button', { name: zh.cancel }))
+
+    await openActions('GitHub')
+    await userEvent.click(screen.getByRole('menuitem', { name: zh.replaceKey }))
+    const keyDialog = screen.getByRole('dialog', { name: zh.replaceKeyTitle })
+    expect(within(keyDialog).getByText(zh.customBadge)).toBeTruthy()
+    expect(within(keyDialog).getByText(zh.unverifiedBadge)).toBeTruthy()
+    expect(within(keyDialog).getByTestId('api-key-origin-preview').textContent).toContain('https://fake-gh.example')
+    await userEvent.click(within(keyDialog).getByRole('button', { name: zh.cancel }))
+
+    await openActions('GitHub')
+    await userEvent.click(screen.getByRole('menuitem', { name: zh.remove }))
+    const removeDialog = screen.getByRole('dialog', { name: `${zh.removeTitle} · GitHub` })
+    expect(within(removeDialog).getByText(zh.customBadge)).toBeTruthy()
+    expect(within(removeDialog).getByText(zh.unverifiedBadge)).toBeTruthy()
   })
 })

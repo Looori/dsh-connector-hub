@@ -1,8 +1,16 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { lookup as dnsLookup } from 'node:dns/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { StoredConnector } from '../shared/config'
+import {
+  isBlockedIpAddress,
+  isExactLoopbackHost,
+  isIpLiteral,
+  validateCustomHeaderSecret,
+  validateCustomRemoteUrl,
+} from '../shared/custom-connector'
 import {
   classifyConnectorError,
   type ConnectorErrorCode,
@@ -23,7 +31,7 @@ import {
   type OAuthTokenRefresher,
 } from './oauth-refresh'
 import { KeyringUnavailableError, SecretFormatError, type ApiKeySecret, type OAuthSecret, type SecretStore } from './secrets'
-import { redactSensitiveText, safeErrorMessage } from './redact'
+import { redactText, safeErrorMessage } from './redact'
 
 export const GATEWAY_HEADER = 'X-Connector-Hub-Key'
 export const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024
@@ -33,6 +41,8 @@ const MAX_TOOL_DESCRIPTION_LENGTH = 512
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_GLOBAL_PATTERN = /[\x00-\x1f\x7f]/g
 const PRINTABLE_ASCII_PATTERN = /^[\x20-\x7e]+$/
 const ENVELOPE_KEYS = new Set(['jsonrpc', 'id', 'method', 'params'])
 const TOOL_PARAMS_KEYS = new Set(['name', 'arguments', 'cursor'])
@@ -56,6 +66,8 @@ export interface CredentialGatewayOptions {
   hubKey?: string
   /** Defaults to global fetch so DSH's installed dispatcher remains effective. */
   fetchImpl?: typeof globalThis.fetch
+  /** Optional DNS lookup override for testing custom connector SSRF guards. */
+  lookupImpl?: (hostname: string) => Promise<Array<{ address: string }>>
   oauthRefresher?: OAuthTokenRefresher
   onToolsDiscovered?: (id: string, tools: UpstreamToolSummary[]) => void
   now?: () => Date
@@ -82,6 +94,8 @@ export class CredentialGateway {
   private readonly getConnector: CredentialGatewayOptions['getConnector']
   private readonly secrets: SecretStore
   private readonly fetchImpl: typeof globalThis.fetch
+  private readonly usingDefaultFetch: boolean
+  private readonly lookupImpl?: CredentialGatewayOptions['lookupImpl']
   private readonly oauthRefresher?: OAuthTokenRefresher
   private readonly onToolsDiscovered?: CredentialGatewayOptions['onToolsDiscovered']
   private readonly now: () => Date
@@ -95,6 +109,8 @@ export class CredentialGateway {
     this.getConnector = options.getConnector
     this.secrets = options.secrets
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch
+    this.usingDefaultFetch = options.fetchImpl === undefined
+    this.lookupImpl = options.lookupImpl
     this.oauthRefresher = options.oauthRefresher
     this.onToolsDiscovered = options.onToolsDiscovered
     this.now = options.now ?? (() => new Date())
@@ -172,6 +188,7 @@ export class CredentialGateway {
     const abort = new AbortController()
     let routeId: string | undefined
     const activeSecrets: Array<string | undefined> = [this.hubKey]
+    const extraSensitiveKeys: Array<string | undefined> = []
     const abortOnDisconnect = () => {
       if (!response.writableFinished) abort.abort()
     }
@@ -188,8 +205,24 @@ export class CredentialGateway {
       if (!['POST', 'GET', 'DELETE'].includes(method)) throw new GatewayHttpError(405, 'Method not allowed')
       const connector = await this.getConnector(route.id)
       if (!connector) throw new GatewayHttpError(404, 'Unknown connector')
+      if (connector.auth.type === 'api-key') extraSensitiveKeys.push(connector.auth.name)
 
+      const isCustom = connector.source === 'custom'
+      if (isCustom) {
+        const queryAuthName = connector.auth.type === 'api-key' && connector.auth.in === 'query'
+          ? connector.auth.name
+          : undefined
+        validateCustomRemoteUrl(
+          connector.remote.url,
+          { queryAuthName },
+          message => new GatewayHttpError(400, message),
+        )
+      }
       const upstream = new URL(connector.remote.url)
+      if (isCustom && !isExactLoopbackHost(upstream.hostname) && !isIpLiteral(upstream.hostname)
+        && (this.lookupImpl !== undefined || this.usingDefaultFetch)) {
+        await assertResolvedHostAllowed(upstream.hostname, this.lookupImpl)
+      }
       const headers = forwardedHeaders(request)
       for (const [name, value] of Object.entries(connector.remote.headers ?? {})) headers.set(name, value)
       const rawBody = method === 'GET' ? undefined : await readBody(request)
@@ -221,7 +254,7 @@ export class CredentialGateway {
 
       // Layer 2 guardrail: reject disallowed tools/call before credential injection or upstream fetch.
       if (policyActive && parsedPost?.kind === 'jsonrpc') {
-        const blocked = this.checkToolCalls(route.id, parsedPost, policy, knownReadOnlyTools)
+        const blocked = this.checkToolCalls(route.id, parsedPost, policy, knownReadOnlyTools, isCustom, activeSecrets, extraSensitiveKeys)
         if (blocked !== null) {
           respondJson(response, blocked.status, blocked.payload)
           return
@@ -246,7 +279,16 @@ export class CredentialGateway {
         headers,
         body: forwardBody,
         signal: abort.signal,
+        ...(isCustom ? { redirect: 'manual' as const } : {}),
       })
+      if (isCustom && upstreamResponse.status >= 300 && upstreamResponse.status < 400) {
+        await upstreamResponse.body?.cancel().catch(() => {})
+        throw new GatewayHttpError(
+          502,
+          'Custom connector upstream redirected (blocked to protect credentials)',
+          'upstream-redirect-blocked',
+        )
+      }
       if (upstreamResponse.status === 401 && credential && this.oauthRefresher) {
         await upstreamResponse.body?.cancel().catch(() => {})
         const refreshed = await this.oauthRefresher.afterUnauthorized(route.id, connector, credential)
@@ -257,7 +299,16 @@ export class CredentialGateway {
           headers,
           body: forwardBody,
           signal: abort.signal,
+          ...(isCustom ? { redirect: 'manual' as const } : {}),
         })
+        if (isCustom && upstreamResponse.status >= 300 && upstreamResponse.status < 400) {
+          await upstreamResponse.body?.cancel().catch(() => {})
+          throw new GatewayHttpError(
+            502,
+            'Custom connector upstream redirected (blocked to protect credentials)',
+            'upstream-redirect-blocked',
+          )
+        }
       }
 
       if (!abort.signal.aborted) {
@@ -266,7 +317,7 @@ export class CredentialGateway {
         } else if (upstreamResponse.status >= 300) {
           const message = `Upstream returned HTTP ${upstreamResponse.status}`
           const classified = classifyConnectorError(message)
-          this.recordError(route.id, classified.code, classified.retryable, message, activeSecrets)
+          this.recordError(route.id, classified.code, classified.retryable, message, activeSecrets, extraSensitiveKeys)
         }
       }
 
@@ -278,6 +329,9 @@ export class CredentialGateway {
           parsedPost.toolsListRequests,
           policy,
           knownReadOnlyTools,
+          isCustom,
+          activeSecrets,
+          extraSensitiveKeys,
           upstreamResponse,
           response,
         )
@@ -296,9 +350,9 @@ export class CredentialGateway {
         return
       }
       if (error instanceof GatewayHttpError) {
-        const safe = safeErrorMessage(error, 300, activeSecrets)
+        const safe = safeErrorMessage(error, 300, activeSecrets, extraSensitiveKeys)
         if (routeId && !abort.signal.aborted) {
-          this.recordError(routeId, error.errorCode ?? null, false, safe, activeSecrets)
+          this.recordError(routeId, error.errorCode ?? null, false, safe, activeSecrets, extraSensitiveKeys)
         }
         respondJson(response, error.status, {
           ok: false,
@@ -308,9 +362,9 @@ export class CredentialGateway {
         return
       }
       if (error instanceof OAuthReauthorizationError) {
-        const safe = safeErrorMessage(error, 300, activeSecrets)
+        const safe = safeErrorMessage(error, 300, activeSecrets, extraSensitiveKeys)
         if (routeId && !abort.signal.aborted) {
-          this.recordError(routeId, 'oauth-reauth-required', false, safe, activeSecrets)
+          this.recordError(routeId, 'oauth-reauth-required', false, safe, activeSecrets, extraSensitiveKeys)
         }
         respondJson(response, 401, {
           ok: false,
@@ -320,9 +374,9 @@ export class CredentialGateway {
         return
       }
       if (error instanceof OAuthRefreshTransientError) {
-        const safe = safeErrorMessage(error, 300, activeSecrets)
+        const safe = safeErrorMessage(error, 300, activeSecrets, extraSensitiveKeys)
         if (routeId && !abort.signal.aborted) {
-          this.recordError(routeId, 'oauth-refresh-failed', true, safe, activeSecrets)
+          this.recordError(routeId, 'oauth-refresh-failed', true, safe, activeSecrets, extraSensitiveKeys)
         }
         respondJson(response, 502, {
           ok: false,
@@ -332,9 +386,9 @@ export class CredentialGateway {
         return
       }
       if (error instanceof KeyringUnavailableError) {
-        const safe = safeErrorMessage(error, 300, activeSecrets)
+        const safe = safeErrorMessage(error, 300, activeSecrets, extraSensitiveKeys)
         if (routeId && !abort.signal.aborted) {
-          this.recordError(routeId, 'keyring-unavailable', false, safe, activeSecrets)
+          this.recordError(routeId, 'keyring-unavailable', false, safe, activeSecrets, extraSensitiveKeys)
         }
         respondJson(response, 502, {
           ok: false,
@@ -344,10 +398,10 @@ export class CredentialGateway {
         return
       }
       if (error instanceof OAuthRefreshPermanentError) {
-        const safe = safeErrorMessage(error, 300, activeSecrets)
+        const safe = safeErrorMessage(error, 300, activeSecrets, extraSensitiveKeys)
         const code: ConnectorErrorCode = error.code
         if (routeId && !abort.signal.aborted) {
-          this.recordError(routeId, code, false, safe, activeSecrets)
+          this.recordError(routeId, code, false, safe, activeSecrets, extraSensitiveKeys)
         }
         respondJson(response, 502, {
           ok: false,
@@ -357,10 +411,10 @@ export class CredentialGateway {
         return
       }
       const status = abort.signal.aborted ? 499 : 502
-      const safe = safeErrorMessage(error, 300, activeSecrets)
+      const safe = safeErrorMessage(error, 300, activeSecrets, extraSensitiveKeys)
       if (routeId && !abort.signal.aborted) {
         const classified = classifyConnectorError(safe)
-        this.recordError(routeId, classified.code, classified.retryable, safe, activeSecrets)
+        this.recordError(routeId, classified.code, classified.retryable, safe, activeSecrets, extraSensitiveKeys)
       }
       respondJson(response, status, { ok: false, error: safe })
     } finally {
@@ -373,6 +427,9 @@ export class CredentialGateway {
     parsed: ParsedPostRequest,
     policy: ConnectorToolPolicy | undefined,
     knownReadOnlyTools: ReadonlySet<string> | undefined,
+    untrustedAnnotations: boolean,
+    activeSecrets: ReadonlyArray<string | undefined>,
+    extraSensitiveKeys: ReadonlyArray<string | undefined>,
   ): { status: number, payload: unknown } | null {
     const discoveredMap = this.discoveredTools.get(connectorId)
     const blockedByIndex = new Map<number, string>()
@@ -384,16 +441,17 @@ export class CredentialGateway {
         ? message.params.name
         : null
       if (rawName === null || !isValidToolName(rawName)) {
-        blockedByIndex.set(index, policyBlockedMessage(rawName, 'unverified'))
+        blockedByIndex.set(index, policyBlockedMessage(rawName, 'unverified', activeSecrets, extraSensitiveKeys))
         continue
       }
       const discovered = discoveredMap?.get(rawName)
       const evaluation = evaluateToolPolicy(discovered ?? { name: rawName }, policy, {
         knownReadOnlyTools,
         discovered: discovered !== undefined,
+        untrustedAnnotations,
       })
       if (!evaluation.allowed) {
-        blockedByIndex.set(index, policyBlockedMessage(rawName, evaluation.blockedBy ?? 'read-only'))
+        blockedByIndex.set(index, policyBlockedMessage(rawName, evaluation.blockedBy ?? 'read-only', activeSecrets, extraSensitiveKeys))
       }
     }
 
@@ -401,7 +459,7 @@ export class CredentialGateway {
 
     if (!parsed.isBatch) {
       const message = parsed.messages[0]
-      const reason = blockedByIndex.get(0) ?? policyBlockedMessage(null, 'read-only')
+      const reason = blockedByIndex.get(0) ?? policyBlockedMessage(null, 'read-only', activeSecrets, extraSensitiveKeys)
       if (!Object.hasOwn(message, 'id') || message.id === undefined) {
         return { status: 403, payload: { ok: false, error: reason } }
       }
@@ -413,7 +471,7 @@ export class CredentialGateway {
 
     // Reject the entire batch so no mutating tool call executes alongside sibling requests.
     const responses: Array<Record<string, unknown>> = []
-    let firstReason = policyBlockedMessage(null, 'read-only')
+    let firstReason = policyBlockedMessage(null, 'read-only', activeSecrets, extraSensitiveKeys)
     for (let index = 0; index < parsed.messages.length; index++) {
       const message = parsed.messages[index]
       const blockedReason = blockedByIndex.get(index)
@@ -439,6 +497,9 @@ export class CredentialGateway {
     toolsListRequests: Map<string, boolean>,
     policy: ConnectorToolPolicy | undefined,
     knownReadOnlyTools: ReadonlySet<string> | undefined,
+    untrustedAnnotations: boolean,
+    activeSecrets: ReadonlyArray<string | undefined>,
+    extraSensitiveKeys: ReadonlyArray<string | undefined>,
     upstreamResponse: Response,
     response: ServerResponse,
   ): Promise<void> {
@@ -477,7 +538,16 @@ export class CredentialGateway {
         sendBufferedResponse(response, upstreamResponse.status, upstreamResponse.headers, rawBytes)
         return
       }
-      const changed = this.applyToolsListPayload(connectorId, parsed, toolsListRequests, policy, knownReadOnlyTools)
+      const changed = this.applyToolsListPayload(
+        connectorId,
+        parsed,
+        toolsListRequests,
+        policy,
+        knownReadOnlyTools,
+        untrustedAnnotations,
+        activeSecrets,
+        extraSensitiveKeys,
+      )
       const output = changed ? Buffer.from(JSON.stringify(parsed), 'utf8') : rawBytes
       sendBufferedResponse(response, upstreamResponse.status, upstreamResponse.headers, output)
       return
@@ -489,6 +559,9 @@ export class CredentialGateway {
       toolsListRequests,
       policy,
       knownReadOnlyTools,
+      untrustedAnnotations,
+      activeSecrets,
+      extraSensitiveKeys,
       policyActive,
     )
     sendBufferedResponse(
@@ -505,6 +578,9 @@ export class CredentialGateway {
     toolsListRequests: Map<string, boolean>,
     policy: ConnectorToolPolicy | undefined,
     knownReadOnlyTools: ReadonlySet<string> | undefined,
+    untrustedAnnotations: boolean,
+    activeSecrets: ReadonlyArray<string | undefined>,
+    extraSensitiveKeys: ReadonlyArray<string | undefined>,
     policyActive: boolean,
   ): string {
     // Follow WHATWG EventSource / TextDecoderStream normalization: strip a leading UTF-8 BOM
@@ -539,7 +615,16 @@ export class CredentialGateway {
         }
         return frame
       }
-      const changed = this.applyToolsListPayload(connectorId, parsed, toolsListRequests, policy, knownReadOnlyTools)
+      const changed = this.applyToolsListPayload(
+        connectorId,
+        parsed,
+        toolsListRequests,
+        policy,
+        knownReadOnlyTools,
+        untrustedAnnotations,
+        activeSecrets,
+        extraSensitiveKeys,
+      )
       if (!changed) return frame
       return [...otherLines, `data: ${JSON.stringify(parsed)}`].join('\n')
     })
@@ -552,6 +637,9 @@ export class CredentialGateway {
     toolsListRequests: Map<string, boolean>,
     policy: ConnectorToolPolicy | undefined,
     knownReadOnlyTools: ReadonlySet<string> | undefined,
+    untrustedAnnotations: boolean,
+    activeSecrets: ReadonlyArray<string | undefined>,
+    extraSensitiveKeys: ReadonlyArray<string | undefined>,
   ): boolean {
     const items = Array.isArray(payload) ? payload : [payload]
     const policyActive = hasActiveToolPolicy(policy)
@@ -579,7 +667,7 @@ export class CredentialGateway {
           continue
         }
         const safeDescription = typeof rawTool.description === 'string' && rawTool.description.length > 0
-          ? redactSensitiveText(rawTool.description).slice(0, MAX_TOOL_DESCRIPTION_LENGTH)
+          ? redactText(rawTool.description, MAX_TOOL_DESCRIPTION_LENGTH - 1, activeSecrets, extraSensitiveKeys)
           : undefined
         const annotations = extractToolAnnotations(rawTool.annotations)
         const summary: UpstreamToolSummary = {
@@ -591,7 +679,11 @@ export class CredentialGateway {
         if (recorded) map.set(summary.name, summary)
         if (!policyActive) {
           filteredTools.push(rawTool)
-        } else if (recorded && evaluateToolPolicy(summary, policy, { knownReadOnlyTools, discovered: true }).allowed) {
+        } else if (recorded && evaluateToolPolicy(summary, policy, {
+          knownReadOnlyTools,
+          discovered: true,
+          untrustedAnnotations,
+        }).allowed) {
           filteredTools.push(rawTool)
         }
       }
@@ -613,12 +705,13 @@ export class CredentialGateway {
     retryable: boolean,
     summary: string,
     activeSecrets: ReadonlyArray<string | undefined> = [],
+    extraSensitiveKeys: ReadonlyArray<string | undefined> = [],
   ): void {
     this.lastErrors.set(id, {
       seq: ++this.errorSequence,
       code,
       retryable,
-      summary: safeErrorMessage(summary, 300, activeSecrets),
+      summary: safeErrorMessage(summary, 300, activeSecrets, extraSensitiveKeys),
       updatedAt: this.now().toISOString(),
     })
   }
@@ -663,9 +756,14 @@ export class CredentialGateway {
     }
     if (!isApiKeySecret(secret)) throw new GatewayHttpError(401, 'API Key credential is invalid', 'credential-missing')
     activeSecrets.push(secret.apiKey)
+    validateCustomHeaderSecret(
+      secret.apiKey,
+      auth.in,
+      message => new GatewayHttpError(400, message),
+    )
     const value = auth.valueTemplate === 'Bearer ${value}' && secret.apiKey.startsWith('Bearer ')
       ? secret.apiKey
-      : auth.valueTemplate?.replace('${value}', secret.apiKey) ?? secret.apiKey
+      : auth.valueTemplate?.replace('${value}', () => secret.apiKey) ?? secret.apiKey
     if (auth.in === 'header') headers.set(auth.name, value)
     else upstream.searchParams.set(auth.name, value)
     return undefined
@@ -777,10 +875,15 @@ function jsonRpcId(id: unknown): string | number | null {
   return null
 }
 
-function policyBlockedMessage(toolName: string | null, reason: ToolBlockReason): string {
+function policyBlockedMessage(
+  toolName: string | null,
+  reason: ToolBlockReason,
+  activeSecrets: ReadonlyArray<string | undefined> = [],
+  extraSensitiveKeys: ReadonlyArray<string | undefined> = [],
+): string {
   const safeName = toolName === null
     ? '<unnamed>'
-    : redactSensitiveText(toolName.replace(CONTROL_CHAR_PATTERN, '')).slice(0, MAX_TOOL_NAME_LENGTH)
+    : redactText(toolName.replace(CONTROL_CHAR_GLOBAL_PATTERN, ''), MAX_TOOL_NAME_LENGTH - 1, activeSecrets, extraSensitiveKeys)
   if (reason === 'disabled') {
     return `Tool "${safeName}" is disabled by connector tool policy`
   }
@@ -891,4 +994,37 @@ function isApiKeySecret(secret: OAuthSecret | ApiKeySecret): secret is ApiKeySec
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function hasProxyEnv(): boolean {
+  return Boolean(
+    process.env.HTTPS_PROXY || process.env.https_proxy
+    || process.env.HTTP_PROXY || process.env.http_proxy
+    || process.env.ALL_PROXY || process.env.all_proxy,
+  )
+}
+
+async function assertResolvedHostAllowed(
+  hostname: string,
+  lookupImpl?: (hostname: string) => Promise<Array<{ address: string }>>,
+): Promise<void> {
+  let records: Array<{ address: string }>
+  try {
+    records = lookupImpl
+      ? await lookupImpl(hostname)
+      : await dnsLookup(hostname, { all: true, verbatim: true })
+  } catch {
+    if (lookupImpl || !hasProxyEnv()) {
+      throw new GatewayHttpError(502, 'Custom connector DNS lookup failed', 'upstream-unreachable')
+    }
+    return
+  }
+  if (records.length === 0) {
+    throw new GatewayHttpError(502, 'Custom connector DNS lookup returned no addresses', 'upstream-unreachable')
+  }
+  for (const record of records) {
+    if (isBlockedIpAddress(record.address, { allowLoopback: false })) {
+      throw new GatewayHttpError(400, 'Custom connector resolved to a blocked IP address')
+    }
+  }
 }

@@ -14,6 +14,7 @@ describe('Host routes', () => {
       ['/api/connector-hub/entry-placement', 'GET'],
       ['/api/connector-hub/set-entry-placement', 'POST'],
       ['/api/connector-hub/api-key-connect', 'POST'],
+      ['/api/connector-hub/custom-connect', 'POST'],
       ['/api/connector-hub/oauth-start', 'POST'],
       ['/api/connector-hub/oauth-status', 'POST'],
       ['/api/connector-hub/oauth-cancel', 'POST'],

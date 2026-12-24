@@ -227,7 +227,7 @@ describe('autonomy cockpit generator', () => {
     const built = await buildCockpit({ repoRoot })
     expect(built.status.catalog.count).toBeGreaterThanOrEqual(20)
     expect(built.status.roadmap.completedCount).toBeGreaterThanOrEqual(2)
-    expect(built.status.roadmap.openCount).toBeGreaterThanOrEqual(5)
+    expect(built.status.roadmap.openCount).toBeGreaterThanOrEqual(2)
     expect(built.html).toContain('dsh-connector-hub')
     expect(built.html).toContain('ADR-007')
     expect(built.html).toContain('roadmapList')

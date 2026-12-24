@@ -8,6 +8,7 @@ export const CONNECTOR_ERROR_CODES = [
   'credential-missing',
   'keyring-unavailable',
   'upstream-auth-failed',
+  'upstream-redirect-blocked',
   'upstream-unreachable',
   'upstream-timeout',
 ] as const
@@ -161,6 +162,12 @@ export function classifyConnectorError(
   if (existing === 'oauth-refresh-failed' || /^OAuth token refresh failed\b/i.test(text)) {
     const retryable = !PERMANENT_OAUTH_ERROR_PATTERN.test(text) && TRANSIENT_NETWORK_PATTERN.test(text)
     return { code: 'oauth-refresh-failed', retryable }
+  }
+  if (
+    existing === 'upstream-redirect-blocked'
+    || /^Custom connector upstream redirected/i.test(text)
+  ) {
+    return { code: 'upstream-redirect-blocked', retryable: false }
   }
   if (
     existing === 'upstream-auth-failed'

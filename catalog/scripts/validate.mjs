@@ -71,6 +71,10 @@ function connectorRuleErrors(connector, path, options) {
   const errors = []
   errors.push(...forbiddenKeyErrors(connector, path))
 
+  if (typeof connector.id === 'string' && connector.id.startsWith('byo-')) {
+    errors.push(`${path}.id: "byo-" prefix is reserved for user-added custom connectors`)
+  }
+
   if (typeof connector.icon === 'string' && Buffer.byteLength(connector.icon, 'utf8') > 8192) {
     errors.push(`${path}.icon: SVG data URI must not exceed 8 KiB`)
   }

@@ -83,6 +83,14 @@ export async function apply(ctx: Context, config: ConnectorHubConfig = {}): Prom
       gateway,
       onChanged: () => enforcer.syncAll(),
       shouldRetry: id => !reauthRequired.has(id) && getStoredConnector(store.snapshot()?.connectors, id)?.enabled === true,
+      getSecrets: async id => {
+        const stored = getStoredConnector(store.snapshot()?.connectors, id)
+        if (!stored || stored.auth.type === 'none') return []
+        const secret = await secrets.read(id).catch(() => null)
+        if (!secret) return []
+        if ('apiKey' in secret) return [secret.apiKey]
+        return [secret.tokens.access_token, secret.tokens.refresh_token]
+      },
     })
     const oauth = new OAuthManager()
     const service = new ConnectorHubService({

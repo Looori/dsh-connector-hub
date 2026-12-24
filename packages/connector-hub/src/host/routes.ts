@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { isToolLoadingMode } from '../shared/config'
+import { isValidCustomConnectorId } from '../shared/custom-connector'
 import { isEntryPlacement } from '../shared/entry-placement'
 import { isValidSessionId } from '../shared/session-policy'
 import { isConnectorErrorCode } from '../shared/status'
@@ -57,6 +58,40 @@ export function registerHostRoutes(
         return service.connectApiKey(stringId(body.id), body.key as string | undefined, { applyCatalogUpdate: true })
       }
       return service.connectApiKey(stringId(body.id), body.key as string)
+    }),
+    route('/api/connector-hub/custom-connect', 'POST', async request => {
+      const body = await jsonBody(
+        request,
+        ['id', 'name', 'url', 'auth'],
+        ['description', 'key', 'readOnly', 'confirmTrust'],
+      )
+      if (!isValidCustomConnectorId(body.id)) {
+        throw new ConnectorHubError('id must start with "byo-" and contain only lowercase letters, digits, or hyphens (5-24 chars)')
+      }
+      if (typeof body.name !== 'string') throw new ConnectorHubError('name must be a string')
+      if (typeof body.url !== 'string') throw new ConnectorHubError('url must be a string')
+      if (body.description !== undefined && typeof body.description !== 'string') {
+        throw new ConnectorHubError('description must be a string')
+      }
+      if (body.key !== undefined && (typeof body.key !== 'string' || body.key.length > 16 * 1024)) {
+        throw new ConnectorHubError('key must be a string of at most 16 KiB')
+      }
+      if (body.readOnly !== undefined && typeof body.readOnly !== 'boolean') {
+        throw new ConnectorHubError('readOnly must be a boolean')
+      }
+      if (body.confirmTrust !== true) {
+        throw new ConnectorHubError('confirmTrust must be true')
+      }
+      return service.connectCustom({
+        id: body.id,
+        name: body.name,
+        url: body.url,
+        auth: body.auth as Parameters<ConnectorHubService['connectCustom']>[0]['auth'],
+        ...(body.description !== undefined ? { description: body.description } : {}),
+        ...(body.key !== undefined ? { key: body.key } : {}),
+        ...(body.readOnly !== undefined ? { readOnly: body.readOnly } : {}),
+        confirmTrust: true,
+      })
     }),
     route('/api/connector-hub/oauth-start', 'POST', async request => {
       const body = await jsonBody(request, ['id'], ['applyCatalogUpdate'])
