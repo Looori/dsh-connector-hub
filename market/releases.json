@@ -39,6 +39,10 @@
     "0.8.0": {
       "publishTimestamp": 1797889852,
       "engines": ">=0.2.1-rc.5 <0.4.0"
+    },
+    "0.9.0": {
+      "publishTimestamp": 1798150077,
+      "engines": ">=0.2.1-rc.5 <0.4.0"
     }
   }
 }
