@@ -18,7 +18,7 @@ DeepSeek Harness（DSH）的社区连接器插件：在 Plugins 页的「连接�
 要求：
 
 - macOS、Linux 或 Windows（Windows 自动按 ≤2 KiB 分片以兼容 2.5 KiB 凭据管理器上限；CI 覆盖 Linux 端到端与 Windows 单测/构建，macOS 为本地发版前验证；Windows/Linux 桌面交互式钥匙串仍待真机验收）；
-- DeepSeek Harness `>=0.2.1-rc.5 <0.4.0`。
+- DeepSeek Harness `>=0.2.1-rc.5 <0.5.0`。
 
 在 DSH 的 Plugins 页安装 `dsh-connector-hub`，然后打开「连接器」tab，在「发现」页选择服务并完成授权或填写 API Key。
 

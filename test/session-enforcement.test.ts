@@ -451,7 +451,7 @@ describe.skipIf(!hasNextDsh)('real DSH 0.3.x compatibility & ToolsService integr
     }
   })
 
-  it('passes @deepseek-ai/dsh-app-boot evaluatePluginCompatibility for DSH 0.3.0-rc.1 and 0.3.0', async () => {
+  it('passes @deepseek-ai/dsh-app-boot evaluatePluginCompatibility for DSH 0.2.1-rc.5 through 0.4.x', async () => {
     const appBootMod = await import(pathToFileURL(nextDshPaths.appBoot!).href)
     const evaluatePluginCompatibility = (
       appBootMod.evaluatePluginCompatibility ??
@@ -473,11 +473,12 @@ describe.skipIf(!hasNextDsh)('real DSH 0.3.x compatibility & ToolsService integr
     const manifest = JSON.parse(manifestRaw) as Record<string, unknown>
 
     const runtimeVersion = getDshRuntimeVersion()
-    expect(runtimeVersion.startsWith('0.3.')).toBe(true)
+    expect(runtimeVersion.startsWith('0.3.') || runtimeVersion.startsWith('0.4.')).toBe(true)
     expect(evaluatePluginCompatibility(manifest, undefined, runtimeVersion)).toBeUndefined()
     expect(evaluatePluginCompatibility(manifest, undefined, '0.3.0')).toBeUndefined()
+    expect(evaluatePluginCompatibility(manifest, undefined, '0.4.0')).toBeUndefined()
     expect(evaluatePluginCompatibility(manifest, undefined, '0.2.1-rc.5')).toBeUndefined()
-    expect(evaluatePluginCompatibility(manifest, undefined, '0.4.0')).toBeDefined()
+    expect(evaluatePluginCompatibility(manifest, undefined, '0.5.0')).toBeDefined()
   })
 
   it('enforces session connector policies on real DSH 0.3.x ToolsService + NativeToolRegistry', async () => {

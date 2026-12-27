@@ -190,30 +190,32 @@ describe('autonomy probes', () => {
     expect(satisfiesUpperMinor('0.3.0-rc.1', '>=0.2.1-rc.5 <0.3.0')).toBe(false)
     expect(satisfiesUpperMinor('0.3.0-rc.1', '>=0.2.1-rc.5 <0.4.0')).toBe(true)
     expect(satisfiesUpperMinor('0.4.0-rc.1', '>=0.2.1-rc.5 <0.4.0')).toBe(false)
+    expect(satisfiesUpperMinor('0.4.0-rc.1', '>=0.2.1-rc.5 <0.5.0')).toBe(true)
+    expect(satisfiesUpperMinor('0.5.0-rc.1', '>=0.2.1-rc.5 <0.5.0')).toBe(false)
 
     const compatible = await probeUpstream({
       repoRoot,
       fetchImpl: async (url: string) => {
         if (url.includes('dsh')) {
-          return new Response(JSON.stringify({ 'dist-tags': { latest: '0.2.2-rc.5', next: '0.3.0-rc.1' } }), { status: 200 })
+          return new Response(JSON.stringify({ 'dist-tags': { latest: '0.3.0-rc.5', next: '0.4.0-rc.1' } }), { status: 200 })
         }
-        return new Response(JSON.stringify({ 'dist-tags': { latest: '2.5.0' } }), { status: 200 })
+        return new Response(JSON.stringify({ 'dist-tags': { latest: '2.6.0' } }), { status: 200 })
       },
     })
-    expect(compatible.upstream.dsh.distTags.latest).toBe('0.2.2-rc.5')
+    expect(compatible.upstream.dsh.distTags.latest).toBe('0.3.0-rc.5')
     expect(compatible.alerts).toEqual([])
 
     const alertReport = await probeUpstream({
       repoRoot,
       fetchImpl: async (url: string) => {
         if (url.includes('dsh')) {
-          return new Response(JSON.stringify({ 'dist-tags': { latest: '0.3.0', next: '0.4.0-rc.1' } }), { status: 200 })
+          return new Response(JSON.stringify({ 'dist-tags': { latest: '0.4.0-rc.1', next: '0.5.0-rc.1' } }), { status: 200 })
         }
-        return new Response(JSON.stringify({ 'dist-tags': { latest: '2.5.0' } }), { status: 200 })
+        return new Response(JSON.stringify({ 'dist-tags': { latest: '2.6.0' } }), { status: 200 })
       },
     })
     expect(alertReport.alerts.length).toBe(1)
-    expect(alertReport.alerts[0]).toContain('0.4.0-rc.1')
+    expect(alertReport.alerts[0]).toContain('0.5.0-rc.1')
   })
 })
 

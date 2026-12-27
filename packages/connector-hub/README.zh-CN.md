@@ -9,7 +9,7 @@ DeepSeek Harness（DSH）的社区连接器插件。你可以在「连接器」�
 ## 安装要求
 
 - macOS、Linux 或 Windows（超过 2 KiB 的凭据自动分片以兼容 Windows 凭据管理器 2.5 KiB 上限；CI 覆盖 Linux 端到端与 Windows 单测/构建，macOS 为本地发版前验证；Windows/Linux 桌面交互式钥匙串仍待真机验收）
-- DeepSeek Harness `>=0.2.1-rc.5 <0.4.0`
+- DeepSeek Harness `>=0.2.1-rc.5 <0.5.0`
 
 ## 安装与使用
 

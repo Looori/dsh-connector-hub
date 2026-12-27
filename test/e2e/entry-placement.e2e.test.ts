@@ -53,7 +53,7 @@ it('moves the connector entry from plugin details and retains the selection acro
       const settings = page.getByRole('group', { name: 'Connector entry location', exact: true })
       const openSettings = async () => {
         await plugins.click()
-        await page.getByRole('button', { name: 'View dsh-connector-hub', exact: true }).click()
+        await page.getByRole('button', { name: /^(View )?dsh-connector-hub$/ }).click()
       }
       return { page, plugins, sidebar, tab, settings, openSettings }
     }
@@ -82,7 +82,7 @@ it('moves the connector entry from plugin details and retains the selection acro
       await first.tab.click()
       await first.page.getByTestId(`mine-row-${CONNECTOR_ID}`).waitFor()
       expect(await first.sidebar.count()).toBe(0)
-      await first.page.getByRole('tab', { name: 'Installed', exact: true }).click()
+      await first.page.getByRole('tab', { name: /^(Installed|My plugins)$/ }).click()
       await first.openSettings()
       expect(await first.settings.getByRole('radio', { name: 'Plugins page' }).isChecked()).toBe(true)
       await first.settings.getByRole('radio', { name: 'Left sidebar' }).check()
@@ -104,7 +104,7 @@ it('moves the connector entry from plugin details and retains the selection acro
       await first.page.getByRole('tab', { name: 'Discover', exact: true }).click()
       await first.page.getByTestId(`connector-card-${CONNECTOR_ID}`).waitFor()
       await first.plugins.click()
-      await first.page.getByRole('button', { name: 'View dsh-connector-hub', exact: true }).waitFor()
+      await first.page.getByRole('button', { name: /^(View )?dsh-connector-hub$/ }).waitFor()
       expect(await first.tab.count()).toBe(0)
 
       await first.page.close()

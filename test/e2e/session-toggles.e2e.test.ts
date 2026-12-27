@@ -160,7 +160,7 @@ it('enforces per-session connector toggles across real DSH sessions and Host res
 
     // Create Session 2 by adding a second isolated workspace via the real DSH directory browser
     await page.getByRole('button', { name: 'Add workspace', exact: true }).click()
-    const dirDialog = page.getByRole('dialog', { name: 'Select Workspace Directory' })
+    const dirDialog = page.getByRole('dialog', { name: /^(Select Workspace Directory|Select folder)$/ })
     await dirDialog.waitFor()
     await dirDialog.getByRole('button', { name: 'Edit path', exact: true }).click()
     const pathInput = dirDialog.locator('input[aria-label="Edit path"]')

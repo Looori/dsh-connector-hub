@@ -9,7 +9,7 @@ A community connector hub for [DeepSeek Harness](https://github.com/DeepSeek-AI/
 ## Requirements
 
 - macOS, Linux, or Windows (large credentials automatically chunk at ≤2 KiB per entry for Windows Credential Manager's 2.5 KiB limit; CI covers Linux E2E and Windows unit/build checks with local macOS pre-release verification; interactive native Windows/Linux desktop keyring UI smoke has not yet been manually verified)
-- DeepSeek Harness `>=0.2.1-rc.5 <0.4.0`
+- DeepSeek Harness `>=0.2.1-rc.5 <0.5.0`
 
 ## Install
 
