@@ -7,6 +7,13 @@ export const SESSION_POLICY_VERSION = 1
 export const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/
 export const MAX_SESSION_POLICIES = 1000
 
+/** Shared tools exposed by `@deepseek-ai/dsh-mcp-resources` (never denied via `tools.restrict()`). */
+export const MCP_RESOURCE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'list_mcp_resources',
+  'list_mcp_resource_templates',
+  'read_mcp_resource',
+])
+
 const FORBIDDEN_SESSION_IDS = new Set(['__proto__', 'constructor', 'prototype'])
 
 export interface SessionPolicyEntry {

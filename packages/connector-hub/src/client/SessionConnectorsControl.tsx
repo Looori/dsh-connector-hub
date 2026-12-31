@@ -200,6 +200,7 @@ export function SessionConnectorsControl({
                           {isCustom && <Tag tone="danger">{t('unverifiedBadge')}</Tag>}
                           {isOnDemand && <Tag tone="info">{t('onDemandBadge')}</Tag>}
                           {item.toolPolicy?.readOnly && <Tag tone="info">{t('readOnlyBadge')}</Tag>}
+                          {item.toolPolicy?.allowResources === false && <Tag tone="neutral">{t('resourcesBlockedBadge')}</Tag>}
                         </div>
                         <div style={sharedUiStyles.hint}>{toolCountLabel}</div>
                       </div>

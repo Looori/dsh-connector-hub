@@ -150,16 +150,34 @@ describe('Host routes', () => {
     expect((await route.fetch(new Request('http://localhost', {
       method: 'POST', body: JSON.stringify({ id: 'amap', disabledTools: [''] }),
     }))).status).toBe(400)
+    expect((await route.fetch(new Request('http://localhost', {
+      method: 'POST', body: JSON.stringify({ id: 'amap', allowResources: 'false' }),
+    }))).status).toBe(400)
     expect(service.setToolPolicy).not.toHaveBeenCalled()
 
     const ok = await route.fetch(new Request('http://localhost', {
-      method: 'POST', body: JSON.stringify({ id: 'amap', readOnly: true, disabledTools: ['b', 'a', 'b'] }),
+      method: 'POST', body: JSON.stringify({ id: 'amap', readOnly: true, disabledTools: ['b', 'a', 'b'], allowResources: false }),
     }))
     expect(ok.status).toBe(200)
     expect(service.setToolPolicy).toHaveBeenCalledExactlyOnceWith('amap', {
       readOnly: true,
       disabledTools: ['a', 'b'],
+      allowResources: false,
     })
+
+    service.setToolPolicy.mockClear()
+    const explicitTrue = await route.fetch(new Request('http://localhost', {
+      method: 'POST', body: JSON.stringify({ id: 'amap', readOnly: false, disabledTools: [], allowResources: true }),
+    }))
+    expect(explicitTrue.status).toBe(200)
+    expect(service.setToolPolicy).toHaveBeenCalledExactlyOnceWith('amap', { allowResources: true })
+
+    service.setToolPolicy.mockClear()
+    const omittedAllowResources = await route.fetch(new Request('http://localhost', {
+      method: 'POST', body: JSON.stringify({ id: 'amap', readOnly: true, disabledTools: [] }),
+    }))
+    expect(omittedAllowResources.status).toBe(200)
+    expect(service.setToolPolicy).toHaveBeenCalledExactlyOnceWith('amap', { readOnly: true })
   })
 
   it('validates set-tool-loading bodies strictly and forwards valid modes', async () => {

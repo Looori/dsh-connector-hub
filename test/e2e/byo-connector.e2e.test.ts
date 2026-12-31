@@ -115,9 +115,10 @@ it('adds, sandboxes, persists, rotates, and removes BYO custom connectors with e
     await dialog.getByTestId('custom-origin-preview').getByText(`Will connect to: ${fixture.origin}`, { exact: true }).waitFor()
     await dialog.getByLabel('API Key').fill(BYO_KEY)
 
-    // Still disabled until explicit trust checkbox is ticked; read-only guardrail defaults ON.
+    // Still disabled until explicit trust checkbox is ticked; read-only defaults ON, resources default OFF.
     expect(await saveButton.isDisabled()).toBe(true)
     expect(await dialog.getByRole('switch', { name: 'Enable read-only guardrail by default (recommended)' }).isChecked()).toBe(true)
+    expect(await dialog.getByRole('switch', { name: 'Allow MCP resource access (off by default)' }).isChecked()).toBe(false)
     await dialog.getByLabel('I trust this endpoint and understand it is not reviewed by the catalog').check()
     expect(await saveButton.isDisabled()).toBe(false)
 
@@ -133,13 +134,14 @@ it('adds, sandboxes, persists, rotates, and removes BYO custom connectors with e
     await row.getByText('Custom', { exact: true }).waitFor()
     await row.getByText('Unverified', { exact: true }).waitFor()
     await row.getByText('Read-only', { exact: true }).waitFor()
+    await row.getByText('Resources blocked', { exact: true }).waitFor()
     await row.getByText('1 blocked', { exact: true }).waitFor()
 
     const list1 = (await first.request('/api/connector-hub/connectors')).body
     expect(list1).toHaveLength(1)
     expect(list1[0].source).toBe('custom')
     expect(list1[0].customMeta).toEqual({ name: 'Team Internal MCP' })
-    expect(list1[0].toolPolicy).toEqual({ readOnly: true })
+    expect(list1[0].toolPolicy).toEqual({ readOnly: true, allowResources: false })
     expect(list1[0].tools).toEqual([`mcp__${BYO_ID}__list_items`])
     expect(list1[0].catalogUpdate).toBeNull()
 
@@ -159,7 +161,7 @@ it('adds, sandboxes, persists, rotates, and removes BYO custom connectors with e
     expect(configText).not.toContain(BYO_ROTATED_KEY)
     const parsedConfig = JSON.parse(configText)
     expect(parsedConfig.connectors[BYO_ID].source).toBe('custom')
-    expect(parsedConfig.connectors[BYO_ID].toolPolicy).toEqual({ readOnly: true })
+    expect(parsedConfig.connectors[BYO_ID].toolPolicy).toEqual({ readOnly: true, allowResources: false })
 
     const second = await startWeb()
     const afterRestart = await waitFor(async () => {

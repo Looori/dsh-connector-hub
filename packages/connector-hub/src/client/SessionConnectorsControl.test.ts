@@ -377,7 +377,7 @@ describe('SessionConnectorsControl', () => {
         enabledInSession: true,
         globallyEnabled: true,
         status: 'connected',
-        toolPolicy: { readOnly: true },
+        toolPolicy: { readOnly: true, allowResources: false },
         tools: ['mcp__byo-team__list_docs'],
         availableToolCount: 1,
       }],
@@ -391,5 +391,6 @@ describe('SessionConnectorsControl', () => {
     expect(row.textContent).toContain('Custom')
     expect(row.textContent).toContain('Unverified')
     expect(row.textContent).toContain('Read-only')
+    expect(row.textContent).toContain('Resources blocked')
   })
 })

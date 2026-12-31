@@ -307,8 +307,8 @@ describe('ConnectorHubService API Key lifecycle', () => {
     await fixture.service.connectApiKey('amap', 'api-secret')
     expect(fixture.context.fibers).toHaveLength(1)
 
-    const restricted = await fixture.service.setToolPolicy('amap', { readOnly: true, disabledTools: [] })
-    expect(restricted.toolPolicy).toEqual({ readOnly: true })
+    const restricted = await fixture.service.setToolPolicy('amap', { readOnly: true, disabledTools: [], allowResources: false })
+    expect(restricted.toolPolicy).toEqual({ readOnly: true, allowResources: false })
     expect(restricted.availableTools).toEqual([
       expect.objectContaining({ name: 'delete_place', allowed: false, blockedBy: 'read-only', readOnly: false }),
       expect.objectContaining({ name: 'get_weather', allowed: true, blockedBy: null, readOnly: true }),
@@ -316,25 +316,31 @@ describe('ConnectorHubService API Key lifecycle', () => {
     expect(fixture.context.fibers).toHaveLength(2)
     expect(fixture.context.fibers[0].disposed).toBe(true)
 
-    // Key rotation and catalog updates preserve existing toolPolicy.
+    // Key rotation and catalog updates preserve existing toolPolicy (including allowResources: false).
     await fixture.service.connectApiKey('amap', 'rotated-secret')
-    expect((await fixture.store.read()).connectors.amap.toolPolicy).toEqual({ readOnly: true })
+    expect((await fixture.store.read()).connectors.amap.toolPolicy).toEqual({ readOnly: true, allowResources: false })
     fixture.catalogValue.connectors[0].remote.url = 'https://example.com/v2/mcp'
     fixture.catalogValue.revision = '2026-12-09.1'
     await fixture.service.refreshCatalog()
     const applied = await fixture.service.connectApiKey('amap', undefined, { applyCatalogUpdate: true })
-    expect(applied.toolPolicy).toEqual({ readOnly: true })
-    expect((await fixture.store.read()).connectors.amap.toolPolicy).toEqual({ readOnly: true })
+    expect(applied.toolPolicy).toEqual({ readOnly: true, allowResources: false })
+    expect((await fixture.store.read()).connectors.amap.toolPolicy).toEqual({ readOnly: true, allowResources: false })
+
+    // Omitting allowResources must preserve an existing fail-closed allowResources: false (MEDIUM-1).
+    const keptBlocked = await fixture.service.setToolPolicy('amap', { readOnly: false, disabledTools: [] })
+    expect(keptBlocked.toolPolicy).toEqual({ allowResources: false })
+    expect((await fixture.store.read()).connectors.amap.toolPolicy).toEqual({ allowResources: false })
+    await fixture.service.setToolPolicy('amap', { readOnly: true, disabledTools: [], allowResources: false })
 
     // Failed remount rolls back connectors.json to the prior policy.
     fixture.context.failMounts = true
-    await expect(fixture.service.setToolPolicy('amap', { readOnly: false, disabledTools: [] }))
+    await expect(fixture.service.setToolPolicy('amap', { readOnly: false, disabledTools: [], allowResources: true }))
       .rejects.toThrow('simulated mount failure')
-    expect((await fixture.store.read()).connectors.amap.toolPolicy).toEqual({ readOnly: true })
+    expect((await fixture.store.read()).connectors.amap.toolPolicy).toEqual({ readOnly: true, allowResources: false })
     fixture.context.failMounts = false
 
     // Clearing policy removes toolPolicy from disk cleanly.
-    const cleared = await fixture.service.setToolPolicy('amap', { readOnly: false, disabledTools: [] })
+    const cleared = await fixture.service.setToolPolicy('amap', { readOnly: false, disabledTools: [], allowResources: true })
     expect(cleared.toolPolicy).toBeNull()
     expect((await fixture.store.read()).connectors.amap.toolPolicy).toBeUndefined()
   })

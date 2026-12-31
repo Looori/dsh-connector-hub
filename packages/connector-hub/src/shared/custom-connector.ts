@@ -108,6 +108,7 @@ export interface CustomConnectorInput {
   auth: CustomConnectorAuthInput
   key?: string
   readOnly?: boolean
+  allowResources?: boolean
   confirmTrust: boolean
 }
 

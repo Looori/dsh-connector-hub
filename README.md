@@ -10,7 +10,7 @@ DeepSeek Harness（DSH）的社区连接器插件：在 Plugins 页的「连接�
 - 支持 OAuth 授权码与设备授权、token 自动刷新，以及请求头或查询参数形式的 API Key；需要 Bearer 的服务会自动补前缀。
 - 企查查和 GitHub 使用 OAuth；GitHub 固定为只读，并启用 repos、issues、pull_requests、context、copilot、users 工具集。已有 API Key 连接只有在明确应用目录更新并完成 OAuth 后才会迁移。
 - 连接器挂载在 profile 根目录，添加后可由该 profile 的所有会话使用。
-- 支持试连、重新挂载、停用／启用、更换凭据、删除、按连接器配置网关层只读保护与单个工具开关（在本地凭据网关过滤 `tools/list` 并拦截被禁用的 `tools/call`）、按连接器切换全量／按需加载工具（`DSH >=0.3.0` 通过 `load_tools` 按需加载，`0.2.x` 自动回退为全量加载），以及在对话输入栏按会话独立开关已启用的连接器。
+- 支持试连、重新挂载、停用／启用、更换凭据、删除、受控自定义（BYO）远程 MCP 连接器（独占 `byo-` 前缀、默认只读且默认拦截 `resources/*`、显式信任徽章）、按连接器配置网关层只读保护 / 单个工具开关 / MCP 资源访问开关（在本地凭据网关过滤 `tools/list` 并拦截被禁用的 `tools/call`、`resources/*` 与 `ref/resource` 补全）、按连接器切换全量／按需加载工具（`DSH >=0.3.0` 通过 `load_tools` 按需加载，`0.2.x` 自动回退为全量加载），以及在对话输入栏按会话独立开关已启用的连接器（同时在 `tools.guard()` 中按 `exec.arguments.server` 拦截已禁用连接器的 `dsh-mcp-resources` 共享工具）。
 - 普通配置在各 profile 间共享，Desktop 与 dsh web 可以协同使用。
 
 ## 安装
@@ -34,13 +34,14 @@ dsh plugin --profile web add dsh-connector-hub
 
 - API Key 和 OAuth token 保存在系统钥匙串，service 为 `dsh-connector-hub`，account 为连接器 ID（超过 2 KiB 的凭据自动按带 SHA-256 校验的分片写入，兼容 Windows 凭据管理器 2.5 KiB 上限；小凭据保持单条目向后兼容）。
 - 普通配置保存在 `$DSH_HOME/connector-hub/connectors.json`，按会话开关策略保存在 `$DSH_HOME/connector-hub/session-policies.json`，均不包含凭据。
-- 上游地址只能来自内置或远程精选目录，界面和 Host 接口不接受用户提供的任意 URL。
+- 精选目录连接器的上游地址只能来自内置或远程目录；用户自定义（BYO）连接器强制隔离在 `byo-` 命名空间，须显式确认信任并标记为「自定义 / 未审核」，禁止 3xx 重定向与元数据包 SSRF。
 - 本地凭据网关只监听 loopback，凭据不会进入 MCP 客户端配置。
+- 已知上游限制：DSH 上游 `mcp-resource-servers` 与 `mcp:<server>` 系统提示词仍会列出已挂载连接器的名称和服务端 `instructions`，即使已关闭 `allowResources` 或在当前会话禁用该连接器（所有实际 `resources/*` 请求与共享资源工具调用均已 fail-closed 拦截）。
 
 ## 一期限制
 
 - 仅支持远程 Streamable HTTP MCP 服务。
-- 不支持用户自行添加目录以外的连接器。
+- 支持通过「添加自定义连接器」接入受控的外部 Streamable HTTP MCP 服务（默认开启只读与拦截 `resources/*`，标记「自定义 / 未审核」）。
 - 不提供工具调用审批流程；全局工具策略在「我的 → 工具权限」按连接器配置，连接器也可按会话开关。
 - 启动时瞬态网络故障、超时或 HTTP 5xx 会执行有限次指数退避自动重连；耗尽或永久错误仍需手动「重新挂载」。
 - 同名 MCP 服务冲突的专门提示只覆盖本插件挂载失败的情况；如果本插件先挂载成功、手动配置的同名服务随后失败，错误只会出现在 DSH 日志中。

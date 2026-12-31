@@ -63,7 +63,7 @@ export function registerHostRoutes(
       const body = await jsonBody(
         request,
         ['id', 'name', 'url', 'auth'],
-        ['description', 'key', 'readOnly', 'confirmTrust'],
+        ['description', 'key', 'readOnly', 'allowResources', 'confirmTrust'],
       )
       if (!isValidCustomConnectorId(body.id)) {
         throw new ConnectorHubError('id must start with "byo-" and contain only lowercase letters, digits, or hyphens (5-24 chars)')
@@ -79,6 +79,9 @@ export function registerHostRoutes(
       if (body.readOnly !== undefined && typeof body.readOnly !== 'boolean') {
         throw new ConnectorHubError('readOnly must be a boolean')
       }
+      if (body.allowResources !== undefined && typeof body.allowResources !== 'boolean') {
+        throw new ConnectorHubError('allowResources must be a boolean')
+      }
       if (body.confirmTrust !== true) {
         throw new ConnectorHubError('confirmTrust must be true')
       }
@@ -90,6 +93,7 @@ export function registerHostRoutes(
         ...(body.description !== undefined ? { description: body.description } : {}),
         ...(body.key !== undefined ? { key: body.key } : {}),
         ...(body.readOnly !== undefined ? { readOnly: body.readOnly } : {}),
+        ...(body.allowResources !== undefined ? { allowResources: body.allowResources } : {}),
         confirmTrust: true,
       })
     }),
@@ -121,16 +125,21 @@ export function registerHostRoutes(
       return service.setEnabled(stringId(body.id), body.enabled)
     }),
     route('/api/connector-hub/set-tool-policy', 'POST', async request => {
-      const body = await jsonBody(request, ['id'], ['readOnly', 'disabledTools'])
+      const body = await jsonBody(request, ['id'], ['readOnly', 'disabledTools', 'allowResources'])
+      const hasAllowResources = Object.hasOwn(body, 'allowResources') && body.allowResources !== undefined
       const policy = validateToolPolicy(
         {
           ...(Object.hasOwn(body, 'readOnly') ? { readOnly: body.readOnly } : {}),
           ...(Object.hasOwn(body, 'disabledTools') ? { disabledTools: body.disabledTools } : {}),
+          ...(hasAllowResources ? { allowResources: body.allowResources } : {}),
         },
         'toolPolicy',
         message => new ConnectorHubError(message),
       )
-      return service.setToolPolicy(stringId(body.id), policy ?? {})
+      return service.setToolPolicy(stringId(body.id), {
+        ...(policy ?? {}),
+        ...(hasAllowResources ? { allowResources: body.allowResources as boolean } : {}),
+      })
     }),
     route('/api/connector-hub/set-tool-loading', 'POST', async request => {
       const body = await jsonBody(request, ['id', 'toolLoading'])

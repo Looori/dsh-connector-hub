@@ -459,7 +459,7 @@ describe('ConnectorHubService & Host routes BYO lifecycle', () => {
     })
     expect(added.source).toBe('custom')
     expect(added.customMeta).toEqual({ name: 'Team MCP', description: 'Internal' })
-    expect(added.toolPolicy).toEqual({ readOnly: true })
+    expect(added.toolPolicy).toEqual({ readOnly: true, allowResources: false })
     expect(added.catalogRevision).toBe('custom')
     await expect(service.connectCustom({
       id: 'byo-team', name: 'Dup', url: 'https://mcp.team.example/mcp', auth: { type: 'none' }, confirmTrust: true,
@@ -483,11 +483,23 @@ describe('ConnectorHubService & Host routes BYO lifecycle', () => {
       url: 'http://127.0.0.1:9000/mcp',
       auth: { type: 'none' },
       readOnly: false,
+      allowResources: true,
       confirmTrust: true,
     })
     expect(added.source).toBe('custom')
     expect(added.toolPolicy).toBeNull()
     expect((await service.remove('byo-public')).removed).toBe(true)
+
+    const defaultResourcesBlocked = await service.connectCustom({
+      id: 'byo-no-res',
+      name: 'No Resources',
+      url: 'http://127.0.0.1:9000/mcp',
+      auth: { type: 'none' },
+      readOnly: false,
+      confirmTrust: true,
+    })
+    expect(defaultResourcesBlocked.toolPolicy).toEqual({ allowResources: false })
+    expect((await service.remove('byo-no-res')).removed).toBe(true)
     expect((await store.read()).connectors).toEqual({})
   })
 
@@ -519,6 +531,15 @@ describe('ConnectorHubService & Host routes BYO lifecycle', () => {
     }))
     expect(noTrust.status).toBe(400)
 
+    const badAllowResources = await handler(new Request('http://127.0.0.1/api/connector-hub/custom-connect', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'byo-bad-res', name: 'Test', url: 'https://mcp.example.com/mcp', auth: { type: 'none' }, allowResources: 'yes', confirmTrust: true,
+      }),
+    }))
+    expect(badAllowResources.status).toBe(400)
+
     const ok = await handler(new Request('http://127.0.0.1/api/connector-hub/custom-connect', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -527,7 +548,9 @@ describe('ConnectorHubService & Host routes BYO lifecycle', () => {
       }),
     }))
     expect(ok.status).toBe(200)
-    expect((await ok.json() as any).source).toBe('custom')
+    const okJson = await ok.json() as any
+    expect(okJson.source).toBe('custom')
+    expect(okJson.toolPolicy).toEqual({ readOnly: true, allowResources: false })
   })
 })
 

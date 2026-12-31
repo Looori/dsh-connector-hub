@@ -90,14 +90,20 @@ describe('connector hub browser API', () => {
   })
 
   it('posts tool policy updates to set-tool-policy', async () => {
-    const fetchImpl = vi.fn().mockResolvedValueOnce(Response.json({ id: 'amap', status: 'connected' }))
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(Response.json({ id: 'amap', status: 'connected' }))
+      .mockResolvedValueOnce(Response.json({ id: 'amap', status: 'connected' }))
     const api = createConnectorHubApi(fetchImpl)
 
     await api.setToolPolicy('amap', { readOnly: true, disabledTools: ['delete_item'] })
+    await api.setToolPolicy('amap', { readOnly: false, disabledTools: [], allowResources: false })
 
     expect(fetchImpl.mock.calls[0][0]).toBe('api/connector-hub/set-tool-policy')
     expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({
       id: 'amap', readOnly: true, disabledTools: ['delete_item'],
+    })
+    expect(JSON.parse(fetchImpl.mock.calls[1][1].body)).toEqual({
+      id: 'amap', readOnly: false, disabledTools: [], allowResources: false,
     })
   })
 

@@ -13,22 +13,27 @@ describe('tool policy normalization and validation', () => {
   it('omits empty policies and normalizes deduplicated sorted disabledTools', () => {
     expect(normalizeToolPolicy(undefined)).toBeUndefined()
     expect(normalizeToolPolicy({})).toBeUndefined()
-    expect(normalizeToolPolicy({ readOnly: false, disabledTools: [] })).toBeUndefined()
+    expect(normalizeToolPolicy({ readOnly: false, disabledTools: [], allowResources: true })).toBeUndefined()
     expect(hasActiveToolPolicy(undefined)).toBe(false)
-    expect(hasActiveToolPolicy({ readOnly: false, disabledTools: [] })).toBe(false)
+    expect(hasActiveToolPolicy({ readOnly: false, disabledTools: [], allowResources: true })).toBe(false)
+    expect(hasActiveToolPolicy({ allowResources: false })).toBe(true)
 
     const normalized = normalizeToolPolicy({
       readOnly: true,
       disabledTools: ['z_tool', 'a_tool', 'z_tool'],
+      allowResources: false,
     })
-    expect(normalized).toEqual({ readOnly: true, disabledTools: ['a_tool', 'z_tool'] })
+    expect(normalized).toEqual({ readOnly: true, disabledTools: ['a_tool', 'z_tool'], allowResources: false })
     expect(hasActiveToolPolicy(normalized)).toBe(true)
+    expect(normalizeToolPolicy({ allowResources: false })).toEqual({ allowResources: false })
+    expect(normalizeToolPolicy({ allowResources: true })).toBeUndefined()
   })
 
   it('rejects malformed or oversized tool policies', () => {
     expect(() => validateToolPolicy('read-only', 'toolPolicy')).toThrow('must be an object')
     expect(() => validateToolPolicy({ readOnly: true, extra: 1 }, 'toolPolicy')).toThrow('unsupported field')
     expect(() => validateToolPolicy({ readOnly: 'yes' }, 'toolPolicy')).toThrow('must be a boolean')
+    expect(() => validateToolPolicy({ allowResources: 'no' }, 'toolPolicy')).toThrow('must be a boolean')
     expect(() => validateToolPolicy({ disabledTools: 'delete' }, 'toolPolicy')).toThrow('must be an array')
     expect(() => validateToolPolicy({ disabledTools: [''] }, 'toolPolicy')).toThrow('non-empty tool name')
     expect(() => validateToolPolicy({ disabledTools: ['bad\nname'] }, 'toolPolicy')).toThrow('non-empty tool name')

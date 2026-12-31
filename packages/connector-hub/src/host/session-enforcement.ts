@@ -6,6 +6,7 @@ import {
   extractConnectorIdFromToolName,
   getSessionPolicy,
   isValidSessionId,
+  MCP_RESOURCE_TOOL_NAMES,
   type SessionPolicyConfig,
 } from '../shared/session-policy'
 import { safeErrorMessage } from './redact'
@@ -65,6 +66,8 @@ export interface SessionConnectorEnforcerOptions {
 const MAX_LINEAGE_DEPTH = 32
 const DEFAULT_POLL_INTERVAL_MS = 2_000
 const WATCH_DEBOUNCE_MS = 15
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/
 
 /** Enforces per-session connector toggles via agent.ctx.tools.restrict() and fail-closed tools.guard(). */
 export class SessionConnectorEnforcer {
@@ -352,16 +355,39 @@ export class SessionConnectorEnforcer {
       try {
         entry.disposeGuard = agentTools.guard(exec => {
           const connectorId = extractConnectorIdFromToolName(exec.name)
-          if (!connectorId) return undefined
-          const { changed } = this.sessionStore.reloadIfChangedSyncBestEffort()
-          if (changed && !this.disposed) {
-            queueMicrotask(() => {
-              if (!this.disposed) this.syncAll()
-            })
+          if (connectorId) {
+            const { changed } = this.sessionStore.reloadIfChangedSyncBestEffort()
+            if (changed && !this.disposed) {
+              queueMicrotask(() => {
+                if (!this.disposed) this.syncAll()
+              })
+            }
+            const { disabled } = this.effectivePolicy(agent.id)
+            if (disabled.includes(connectorId)) {
+              return `Connector "${connectorId}" is disabled for this session`
+            }
+            return undefined
           }
-          const { disabled } = this.effectivePolicy(agent.id)
-          if (disabled.includes(connectorId)) {
-            return `Connector "${connectorId}" is disabled for this session`
+          if (MCP_RESOURCE_TOOL_NAMES.has(exec.name)) {
+            const { changed } = this.sessionStore.reloadIfChangedSyncBestEffort()
+            if (changed && !this.disposed) {
+              queueMicrotask(() => {
+                if (!this.disposed) this.syncAll()
+              })
+            }
+            const { disabled } = this.effectivePolicy(agent.id)
+            if (disabled.length === 0) return undefined
+            const args = exec.arguments
+            if (args === null || typeof args !== 'object' || Array.isArray(args) || !Object.hasOwn(args, 'server')) {
+              return 'MCP resource request blocked: invalid server argument while session connectors are restricted'
+            }
+            const server = (args as Record<string, unknown>).server
+            if (typeof server !== 'string' || server.length === 0 || server !== server.trim() || CONTROL_CHAR_PATTERN.test(server)) {
+              return 'MCP resource request blocked: invalid server argument while session connectors are restricted'
+            }
+            if (disabled.includes(server)) {
+              return `Connector "${server}" is disabled for this session`
+            }
           }
           return undefined
         })

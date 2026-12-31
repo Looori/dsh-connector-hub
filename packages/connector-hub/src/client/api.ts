@@ -91,6 +91,7 @@ export function createConnectorHubApi(
       id,
       readOnly: policy.readOnly === true,
       disabledTools: policy.disabledTools ?? [],
+      ...(policy.allowResources !== undefined ? { allowResources: policy.allowResources } : {}),
     }),
     setToolLoading: (id, toolLoading) => post<ConnectorView>('set-tool-loading', { id, toolLoading }),
     remove: id => post<{ removed: true }>('remove', { id }),

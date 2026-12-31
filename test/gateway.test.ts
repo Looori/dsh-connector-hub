@@ -652,6 +652,174 @@ describe('CredentialGateway', () => {
     expect(await corrupt.json()).toMatchObject({ ok: false, errorCode: 'credential-missing' })
     expect(gateway.lastError('demo')).toMatchObject({ code: 'credential-missing', retryable: false })
   })
+
+  it('hard-blocks resources/* requests when allowResources is false, including batches, notifications, and case variants', async () => {
+    const fixture = await startFixture('header', {
+      toolPolicy: { allowResources: false },
+      upstreamHandler: async (request, response) => {
+        const chunks: Buffer[] = []
+        for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        const msg = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        response.writeHead(200, { 'content-type': 'application/json' })
+        if (msg.method === 'tools/list') {
+          response.end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'echo', annotations: { readOnlyHint: true } }] },
+          }))
+          return
+        }
+        response.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }))
+      },
+    })
+    const endpoint = fixture.gateway.endpoint('test')
+
+    for (const method of ['resources/list', 'resources/templates/list', 'resources/read', 'resources/subscribe', 'resources/unsubscribe', 'resources/custom']) {
+      const res = await fetch(endpoint.url, {
+        method: 'POST',
+        headers: { ...endpoint.headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { uri: 'file:///secret.txt' } }),
+      })
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body.error.code).toBe(-32602)
+      expect(body.error.message).toContain('disabled by connector tool policy')
+      expect(body.error.message).not.toContain('secret.txt')
+    }
+
+    // Lowercase custom resource method names reach Layer 2 and emit a static placeholder instead of reflecting caller strings.
+    for (const customMethod of ['resources/bearer-super-secret', 'resources/api-secret']) {
+      const secretMethod = await fetch(endpoint.url, {
+        method: 'POST',
+        headers: { ...endpoint.headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: customMethod }),
+      })
+      expect(secretMethod.status).toBe(200)
+      const body = await secretMethod.json()
+      expect(body.error.code).toBe(-32602)
+      expect(body.error.message).toContain('resources/<custom>')
+      expect(body.error.message).not.toContain('super-secret')
+      expect(body.error.message).not.toContain('api-secret')
+    }
+
+    // completion/complete referencing a resource is also blocked when allowResources is false.
+    const resourceCompletion = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'completion/complete',
+        params: { ref: { type: 'ref/resource', uri: 'file:///secret.txt' }, argument: { name: 'id', value: 'a' } },
+      }),
+    })
+    expect(resourceCompletion.status).toBe(200)
+    expect((await resourceCompletion.json()).error.code).toBe(-32602)
+
+    // Duplicate charset headers with a non-UTF-8 entry and non-ASCII params keys are rejected.
+    const dupCharset = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json; charset=utf-8; charset=utf-16' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' }),
+    })
+    expect(dupCharset.status).toBe(400)
+    const nonAsciiParam = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: '{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"\\u017furi":"doc://1"}}',
+    })
+    expect(nonAsciiParam.status).toBe(400)
+
+    // Case-variant methods and params keys are rejected as parser differentials.
+    for (const payload of [
+      '{"jsonrpc":"2.0","id":3,"method":"RESOURCES/read","params":{"uri":"doc://1"}}',
+      '{"jsonrpc":"2.0","id":3,"method":"Resources/List"}',
+      '{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"Uri":"doc://1"}}',
+      '{"jsonrpc":"2.0","id":3,"method":"resources/list","params":{"Cursor":"abc"}}',
+      '{"jsonrpc":"2.0","id":3,"method":"re\\u017fources/read","params":{"uri":"doc://1"}}',
+    ]) {
+      const res = await fetch(endpoint.url, {
+        method: 'POST',
+        headers: { ...endpoint.headers, 'content-type': 'application/json' },
+        body: payload,
+      })
+      expect(res.status).toBe(400)
+    }
+
+    // Notification (no id) returns 403 and never touches upstream.
+    const notif = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'resources/read', params: { uri: 'doc://1' } }),
+    })
+    expect(notif.status).toBe(403)
+
+    // Poisoned batch containing an allowed tool call + blocked resources/read rejects the entire batch.
+    const batch = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify([
+        { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'echo' } },
+        { jsonrpc: '2.0', id: 11, method: 'resources/read', params: { uri: 'doc://secret' } },
+      ]),
+    })
+    expect(batch.status).toBe(200)
+    const batchBody = await batch.json()
+    expect(batchBody).toHaveLength(2)
+    expect(batchBody.every((item: { error?: { code: number } }) => item.error?.code === -32602)).toBe(true)
+
+    expect(fixture.requests).toHaveLength(0)
+
+    // Tools remain allowed when only allowResources: false is configured.
+    const listRes = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'tools/list' }),
+    })
+    expect((await listRes.json()).result.tools.map((t: { name: string }) => t.name)).toEqual(['echo'])
+    const toolRes = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { ...endpoint.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'echo' } }),
+    })
+    expect(toolRes.status).toBe(200)
+    expect((await toolRes.json()).result.ok).toBe(true)
+    expect(fixture.requests).toHaveLength(2)
+  })
+
+  it('allows read-only resource methods under readOnly mode while blocking subscribe/unsubscribe/unknown resources/*', async () => {
+    const fixture = await startFixture('header', {
+      toolPolicy: { readOnly: true },
+      upstreamHandler: async (request, response) => {
+        const chunks: Buffer[] = []
+        for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        const msg = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { method: msg.method } }))
+      },
+    })
+    const endpoint = fixture.gateway.endpoint('test')
+
+    for (const allowedMethod of ['resources/list', 'resources/templates/list', 'resources/read']) {
+      const res = await fetch(endpoint.url, {
+        method: 'POST',
+        headers: { ...endpoint.headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: allowedMethod, params: { uri: 'doc://1' } }),
+      })
+      expect((await res.json()).result.method).toBe(allowedMethod)
+    }
+    expect(fixture.requests).toHaveLength(3)
+
+    for (const blockedMethod of ['resources/subscribe', 'resources/unsubscribe', 'resources/write']) {
+      const res = await fetch(endpoint.url, {
+        method: 'POST',
+        headers: { ...endpoint.headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: blockedMethod, params: { uri: 'doc://1' } }),
+      })
+      const body = await res.json()
+      expect(body.error.code).toBe(-32602)
+      expect(body.error.message).toContain('read-only guardrail')
+    }
+    expect(fixture.requests).toHaveLength(3)
+  })
 })
 
 async function startFixture(mode, options = {}) {

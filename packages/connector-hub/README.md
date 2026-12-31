@@ -52,7 +52,7 @@ GitHub uses device authorization and shows a one-time code in the authorization 
 
 Enter the raw credential shown by the provider. For services that require Bearer authentication, the gateway adds the prefix and avoids duplicating it if already present.
 
-Connected tools are mounted at the profile root and become available to sessions in that profile. From the conversation composer bar, you can toggle connected connectors on or off per session (persisted across restarts, inherited by subagents, and enforced via `agent.ctx.tools.restrict()` + `guard()`). You can also probe, remount, configure **Tool permissions** (gateway-level read-only guardrails, per-tool allow/disable controls, and per-connector **On-demand tool loading** via `load_tools` on DSH `>=0.3.0` with automatic eager fallback on `0.2.x`), disable, re-enable, replace credentials, or remove a connector from **Yours**.
+Connected tools are mounted at the profile root and become available to sessions in that profile. From the conversation composer bar, you can toggle connected connectors on or off per session (persisted across restarts, inherited by subagents, and enforced via `agent.ctx.tools.restrict()` plus `tools.guard()` covering both `mcp__<id>__*` tools and shared `dsh-mcp-resources` tools by `exec.arguments.server`). You can also add controlled Bring-Your-Own (`byo-*`) remote Streamable HTTP MCP connectors (marked **Custom / Unverified**, defaulting to read-only with `resources/*` blocked), probe, remount, configure **Tool permissions** (gateway-level read-only guardrails, per-tool allow/disable controls, **Allow MCP resource access (`resources/*`)**, and per-connector **On-demand tool loading** via `load_tools` on DSH `>=0.3.0` with automatic eager fallback on `0.2.x`), disable, re-enable, replace credentials, or remove a connector from **Yours**.
 
 ## Credential storage and network behavior
 
@@ -60,15 +60,16 @@ Connected tools are mounted at the profile root and become available to sessions
 - Non-secret configuration is stored in `$DSH_HOME/connector-hub/connectors.json` (shared across profiles), and per-session connector toggles are stored in `$DSH_HOME/connector-hub/session-policies.json` (`0o600`, no credentials).
 - OAuth access tokens refresh automatically. Concurrent Desktop and dsh web processes coordinate refreshes to avoid invalidating each other's rotated refresh tokens.
 - MCP clients connect through a loopback-only credential gateway. Credentials are injected there and are not written into MCP client configuration.
-- Optional **Read-only guardrail** and per-tool filters are enforced directly in the local credential gateway: blocked tools are stripped from `tools/list` responses and hard-blocked on `tools/call` before requests or credentials leave your machine.
-- Upstream URLs and authentication settings come from the curated catalog. The API does not accept arbitrary user-supplied URLs.
+- Optional **Read-only guardrail**, per-tool filters, and **Allow MCP resource access (`resources/*`)** are enforced directly in the local credential gateway: blocked tools are stripped from `tools/list` responses and hard-blocked on `tools/call`, and disabled `resources/*` (plus `completion/complete` with `ref/resource`) are blocked before credentials or requests leave your machine. Read-only mode allows only `resources/list`, `resources/templates/list`, and `resources/read`, blocking `resources/subscribe`, `resources/unsubscribe`, and unknown `resources/*` methods.
+- Curated catalog upstream URLs and auth settings are snapshotted at connect time. Custom BYO connectors are sandboxed under the disjoint `byo-` namespace with explicit trust confirmation, **Custom / Unverified** badges, blocked 3xx redirects, DNS/metadata SSRF guards, and fail-closed defaults (`readOnly: true`, `allowResources: false`).
+- Known upstream limitation: DSH's `mcp-resource-servers` and `mcp:<server>` system prompt sections still list mounted server names and server `instructions` even when `allowResources` is off or a connector is disabled in a session (all actual `resources/*` and shared resource tool calls are blocked fail-closed).
 
 Removing a connector deletes its local credential. Where supported, the plugin also makes a best-effort remote token revocation request.
 
 ## Phase 1 limitations
 
 - Remote Streamable HTTP MCP services only; no local stdio connectors.
-- No user-defined connectors outside the catalog.
+- Custom BYO connectors support remote Streamable HTTP endpoints only (marked **Custom / Unverified**; no local stdio connectors).
 - No per-tool-call approval flow inside the hub (use DSH tool approval and **Tool permissions** / per-session connector switches instead).
 - Startup reconnect automatically retries transient network, timeout, and HTTP 5xx failures with bounded backoff; exhausted or permanent failures still require **Remount**.
 - Duplicate-name guidance only covers mount failures observed by this plugin. If this plugin mounts first and a manually configured MCP client with the same name fails afterward, that error appears only in the DSH logs.

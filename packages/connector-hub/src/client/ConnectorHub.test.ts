@@ -675,6 +675,7 @@ describe('connector hub browser UI', () => {
     await waitFor(() => expect(api.setToolPolicy).toHaveBeenCalledWith('amap', {
       readOnly: true,
       disabledTools: ['maps_weather'],
+      allowResources: true,
     }))
     expect(await screen.findByText(zh.toolPermissionsSaved)).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -1009,6 +1010,7 @@ describe('connector hub browser UI', () => {
       auth: { type: 'api-key', in: 'header', name: 'Authorization', valueTemplate: 'Bearer ${value}' },
       key: 'secret-123',
       readOnly: true,
+      allowResources: false,
       confirmTrust: true,
     }))
     const row = await screen.findByTestId('mine-row-byo-internal')
@@ -1075,5 +1077,29 @@ describe('connector hub browser UI', () => {
     const removeDialog = screen.getByRole('dialog', { name: `${zh.removeTitle} · GitHub` })
     expect(within(removeDialog).getByText(zh.customBadge)).toBeTruthy()
     expect(within(removeDialog).getByText(zh.unverifiedBadge)).toBeTruthy()
+  })
+
+  it('toggles allowResources in ToolPolicyModal and shows Resources blocked badge in MineRow', async () => {
+    const initial = view({ toolPolicy: { allowResources: false } })
+    const api = apiFixture([initial])
+    vi.mocked(api.setToolPolicy).mockResolvedValueOnce(view({ toolPolicy: null }))
+    renderHub(api)
+
+    const row = await screen.findByTestId('mine-row-amap')
+    expect(within(row).getByText(zh.resourcesBlockedBadge)).toBeTruthy()
+
+    await openActions('高德地图')
+    await userEvent.click(screen.getByRole('menuitem', { name: zh.toolPermissions }))
+    const dialog = screen.getByRole('dialog', { name: zh.toolPermissionsTitle })
+    const resSwitch = within(dialog).getByRole('switch', { name: zh.allowResourcesToggle })
+    expect(resSwitch.getAttribute('aria-checked')).toBe('false')
+    await userEvent.click(resSwitch)
+    await userEvent.click(within(dialog).getByRole('button', { name: zh.saveToolPolicy }))
+
+    await waitFor(() => expect(api.setToolPolicy).toHaveBeenCalledWith('amap', {
+      readOnly: false,
+      disabledTools: [],
+      allowResources: true,
+    }))
   })
 })

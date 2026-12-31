@@ -8,7 +8,7 @@ export interface ToolRuntimeCompat {
   schemas?(scope?: unknown): ReadonlyArray<ToolSchemaLike>
   getAll?(scope?: unknown): ReadonlyArray<ToolSchemaLike>
   restrict(filter: { allow?: readonly string[], deny?: readonly string[] }): () => void
-  guard?(guard: (exec: { name: string }) => string | undefined): () => void
+  guard?(guard: (exec: { name: string, arguments?: unknown }) => string | undefined): () => void
 }
 
 /**

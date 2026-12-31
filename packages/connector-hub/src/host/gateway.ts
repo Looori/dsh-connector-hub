@@ -20,6 +20,7 @@ import {
   extractToolAnnotations,
   hasActiveToolPolicy,
   MAX_TOOL_NAME_LENGTH,
+  READ_ONLY_RESOURCE_METHODS,
   type ConnectorToolPolicy,
   type ToolBlockReason,
   type UpstreamToolSummary,
@@ -45,7 +46,14 @@ const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/
 const CONTROL_CHAR_GLOBAL_PATTERN = /[\x00-\x1f\x7f]/g
 const PRINTABLE_ASCII_PATTERN = /^[\x20-\x7e]+$/
 const ENVELOPE_KEYS = new Set(['jsonrpc', 'id', 'method', 'params'])
-const TOOL_PARAMS_KEYS = new Set(['name', 'arguments', 'cursor'])
+const TOOL_AND_RESOURCE_PARAMS_KEYS = new Set(['name', 'arguments', 'cursor', 'uri'])
+const KNOWN_RESOURCE_METHODS = new Set([
+  'resources/list',
+  'resources/templates/list',
+  'resources/read',
+  'resources/subscribe',
+  'resources/unsubscribe',
+])
 
 const FORWARD_REQUEST_HEADERS = [
   'accept',
@@ -252,9 +260,9 @@ export class CredentialGateway {
         return
       }
 
-      // Layer 2 guardrail: reject disallowed tools/call before credential injection or upstream fetch.
+      // Layer 2 guardrail: reject disallowed tools/call and resources/* before credential injection or upstream fetch.
       if (policyActive && parsedPost?.kind === 'jsonrpc') {
-        const blocked = this.checkToolCalls(route.id, parsedPost, policy, knownReadOnlyTools, isCustom, activeSecrets, extraSensitiveKeys)
+        const blocked = this.checkPolicyRequests(route.id, parsedPost, policy, knownReadOnlyTools, isCustom, activeSecrets, extraSensitiveKeys)
         if (blocked !== null) {
           respondJson(response, blocked.status, blocked.payload)
           return
@@ -422,7 +430,7 @@ export class CredentialGateway {
     }
   }
 
-  private checkToolCalls(
+  private checkPolicyRequests(
     connectorId: string,
     parsed: ParsedPostRequest,
     policy: ConnectorToolPolicy | undefined,
@@ -436,22 +444,40 @@ export class CredentialGateway {
 
     for (let index = 0; index < parsed.messages.length; index++) {
       const message = parsed.messages[index]
-      if (typeof message.method !== 'string' || message.method !== 'tools/call') continue
-      const rawName = isRecord(message.params) && typeof message.params.name === 'string'
-        ? message.params.name
-        : null
-      if (rawName === null || !isValidToolName(rawName)) {
-        blockedByIndex.set(index, policyBlockedMessage(rawName, 'unverified', activeSecrets, extraSensitiveKeys))
+      if (typeof message.method !== 'string') continue
+      if (message.method === 'tools/call') {
+        const rawName = isRecord(message.params) && typeof message.params.name === 'string'
+          ? message.params.name
+          : null
+        if (rawName === null || !isValidToolName(rawName)) {
+          blockedByIndex.set(index, policyBlockedMessage(rawName, 'unverified', activeSecrets, extraSensitiveKeys))
+          continue
+        }
+        const discovered = discoveredMap?.get(rawName)
+        const evaluation = evaluateToolPolicy(discovered ?? { name: rawName }, policy, {
+          knownReadOnlyTools,
+          discovered: discovered !== undefined,
+          untrustedAnnotations,
+        })
+        if (!evaluation.allowed) {
+          blockedByIndex.set(index, policyBlockedMessage(rawName, evaluation.blockedBy ?? 'read-only', activeSecrets, extraSensitiveKeys))
+        }
         continue
       }
-      const discovered = discoveredMap?.get(rawName)
-      const evaluation = evaluateToolPolicy(discovered ?? { name: rawName }, policy, {
-        knownReadOnlyTools,
-        discovered: discovered !== undefined,
-        untrustedAnnotations,
-      })
-      if (!evaluation.allowed) {
-        blockedByIndex.set(index, policyBlockedMessage(rawName, evaluation.blockedBy ?? 'read-only', activeSecrets, extraSensitiveKeys))
+      if (message.method.startsWith('resources/')) {
+        if (policy?.allowResources === false) {
+          blockedByIndex.set(index, resourcePolicyBlockedMessage(connectorId, message.method, 'disabled'))
+        } else if (policy?.readOnly === true && !READ_ONLY_RESOURCE_METHODS.has(message.method)) {
+          blockedByIndex.set(index, resourcePolicyBlockedMessage(connectorId, message.method, 'read-only'))
+        }
+      } else if (
+        message.method === 'completion/complete'
+        && policy?.allowResources === false
+        && isRecord(message.params)
+        && isRecord(message.params.ref)
+        && message.params.ref.type === 'ref/resource'
+      ) {
+        blockedByIndex.set(index, resourcePolicyBlockedMessage(connectorId, 'resources/read', 'disabled'))
       }
     }
 
@@ -469,7 +495,7 @@ export class CredentialGateway {
       }
     }
 
-    // Reject the entire batch so no mutating tool call executes alongside sibling requests.
+    // Reject the entire batch so no blocked tool or resource request executes alongside sibling requests.
     const responses: Array<Record<string, unknown>> = []
     let firstReason = policyBlockedMessage(null, 'read-only', activeSecrets, extraSensitiveKeys)
     for (let index = 0; index < parsed.messages.length; index++) {
@@ -482,7 +508,7 @@ export class CredentialGateway {
         id: jsonRpcId(message.id),
         error: {
           code: -32602,
-          message: blockedReason ?? 'Batch rejected because another tool call is blocked by connector tool policy',
+          message: blockedReason ?? 'Batch rejected because another request is blocked by connector tool policy',
         },
       })
     }
@@ -812,14 +838,18 @@ function inspectMcpPostRequest(body: ArrayBuffer, policyActive: boolean): Parsed
           return invalid(isBatch)
         }
         const foldedMethod = foldCase(message.method)
-        if ((foldedMethod === 'tools/call' || foldedMethod === 'tools/list') && message.method !== foldedMethod) {
+        if ((foldedMethod === 'tools/call' || foldedMethod === 'tools/list' || foldedMethod.startsWith('resources/'))
+          && message.method !== foldedMethod) {
           return invalid(isBatch)
         }
       }
-      if ((message.method === 'tools/call' || message.method === 'tools/list') && isRecord(message.params)) {
+      if ((message.method === 'tools/call' || message.method === 'tools/list'
+        || (typeof message.method === 'string' && message.method.startsWith('resources/')))
+        && isRecord(message.params)) {
         for (const key of Object.keys(message.params)) {
+          if (!PRINTABLE_ASCII_PATTERN.test(key)) return invalid(isBatch)
           const folded = foldCase(key)
-          if (TOOL_PARAMS_KEYS.has(folded) && key !== folded) return invalid(isBatch)
+          if (TOOL_AND_RESOURCE_PARAMS_KEYS.has(folded) && key !== folded) return invalid(isBatch)
         }
       }
     }
@@ -851,10 +881,11 @@ function foldCase(value: string): string {
 
 function hasValidUtf8JsonCharset(contentType: string | null): boolean {
   if (!contentType) return true
-  const match = /;\s*charset\s*=\s*"?([^";\s]+)"?/i.exec(contentType)
-  if (!match) return true
-  const charset = match[1].toLowerCase()
-  return charset === 'utf-8' || charset === 'utf8'
+  for (const match of contentType.matchAll(/;\s*charset\s*=\s*"?([^";\s]+)"?/gi)) {
+    const charset = match[1].toLowerCase()
+    if (charset !== 'utf-8' && charset !== 'utf8') return false
+  }
+  return true
 }
 
 function isValidToolName(name: string): boolean {
@@ -891,6 +922,18 @@ function policyBlockedMessage(
     return `Tool "${safeName}" is blocked by connector read-only guardrail (unverified tool)`
   }
   return `Tool "${safeName}" is blocked by connector read-only guardrail`
+}
+
+function resourcePolicyBlockedMessage(
+  connectorId: string,
+  method: string,
+  reason: 'disabled' | 'read-only',
+): string {
+  const safeMethod = KNOWN_RESOURCE_METHODS.has(method) ? method : 'resources/<custom>'
+  if (reason === 'disabled') {
+    return `MCP resource request "${safeMethod}" for connector "${connectorId}" is disabled by connector tool policy`
+  }
+  return `MCP resource request "${safeMethod}" for connector "${connectorId}" is blocked by connector read-only guardrail`
 }
 
 async function readResponseBytes(

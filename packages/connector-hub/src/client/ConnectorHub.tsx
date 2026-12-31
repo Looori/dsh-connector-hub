@@ -640,6 +640,7 @@ function MineRow(props: MineRowProps): ReactNode {
               <Tag tone="warning">{t('onDemandFallbackBadge')}</Tag>
             )}
             {connector.toolPolicy?.readOnly && <Tag tone="info">{t('readOnlyBadge')}</Tag>}
+            {connector.toolPolicy?.allowResources === false && <Tag tone="neutral">{t('resourcesBlockedBadge')}</Tag>}
             {blockedCount > 0 && (
               <Tag tone="neutral">{t('toolsBlockedBadge').replace('{count}', String(blockedCount))}</Tag>
             )}
@@ -1227,10 +1228,11 @@ interface ToolPolicyModalProps {
 }
 
 function samePolicyState(
-  left: { readOnly: boolean, disabledTools: string[] },
-  right: { readOnly: boolean, disabledTools: string[] },
+  left: { readOnly: boolean, disabledTools: string[], allowResources: boolean },
+  right: { readOnly: boolean, disabledTools: string[], allowResources: boolean },
 ): boolean {
   return left.readOnly === right.readOnly
+    && left.allowResources === right.allowResources
     && left.disabledTools.length === right.disabledTools.length
     && left.disabledTools.every((item, idx) => item === right.disabledTools[idx])
 }
@@ -1239,10 +1241,12 @@ function ToolPolicyModal({ t, connector, name, api, onClose, onSaved }: ToolPoli
   const initialPolicy = {
     readOnly: connector.toolPolicy?.readOnly === true,
     disabledTools: [...(connector.toolPolicy?.disabledTools ?? [])].sort(),
+    allowResources: connector.toolPolicy?.allowResources !== false,
   }
   const initialLoading: ToolLoadingMode = connector.toolLoading ?? 'eager'
   const [readOnly, setReadOnly] = useState(initialPolicy.readOnly)
   const [disabledTools, setDisabledTools] = useState<string[]>(() => initialPolicy.disabledTools)
+  const [allowResources, setAllowResources] = useState(initialPolicy.allowResources)
   const [toolLoading, setToolLoading] = useState<ToolLoadingMode>(initialLoading)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -1266,7 +1270,7 @@ function ToolPolicyModal({ t, connector, name, api, onClose, onSaved }: ToolPoli
     setBusy(true)
     setError(null)
     try {
-      const desiredPolicy = { readOnly, disabledTools: [...disabledTools].sort() }
+      const desiredPolicy = { readOnly, disabledTools: [...disabledTools].sort(), allowResources }
       if (!samePolicyState(desiredPolicy, committedPolicyRef.current)) {
         await api.setToolPolicy(connector.id, desiredPolicy)
         committedPolicyRef.current = desiredPolicy
@@ -1305,7 +1309,7 @@ function ToolPolicyModal({ t, connector, name, api, onClose, onSaved }: ToolPoli
         </div>
       )}
     >
-      <div style={styles.form}>
+      <div style={styles.customForm}>
         {connector.source === 'custom' && (
           <div role="note" style={styles.warningBox}>
             <div style={styles.tags}>
@@ -1339,6 +1343,18 @@ function ToolPolicyModal({ t, connector, name, api, onClose, onSaved }: ToolPoli
             disabled={busy || (!onDemandSupported && toolLoading === 'eager')}
             label={t('onDemandToggle')}
             onChange={enabled => setToolLoading(enabled ? 'on-demand' : 'eager')}
+          />
+        </div>
+        <div style={styles.policyToggleRow}>
+          <div style={styles.grow}>
+            <div><strong>{t('allowResourcesToggle')}</strong></div>
+            <div style={styles.hint}>{t('allowResourcesHint')}</div>
+          </div>
+          <Switch
+            checked={allowResources}
+            disabled={busy}
+            label={t('allowResourcesToggle')}
+            onChange={setAllowResources}
           />
         </div>
         {availableTools.length === 0 ? (
@@ -1451,6 +1467,7 @@ function CustomConnectorModal({ t, api, onClose, onAdded }: CustomConnectorModal
   const [key, setKey] = useState('')
   const [showKey, setShowKey] = useState(false)
   const [readOnly, setReadOnly] = useState(true)
+  const [allowResources, setAllowResources] = useState(false)
   const [confirmTrust, setConfirmTrust] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -1498,6 +1515,7 @@ function CustomConnectorModal({ t, api, onClose, onAdded }: CustomConnectorModal
         auth,
         ...(needsKey ? { key } : {}),
         readOnly,
+        allowResources,
         confirmTrust: true,
       })
       setKey('')
@@ -1646,6 +1664,19 @@ function CustomConnectorModal({ t, api, onClose, onAdded }: CustomConnectorModal
             disabled={busy}
             label={t('customReadOnlyLabel')}
             onChange={setReadOnly}
+          />
+        </div>
+
+        <div style={styles.policyToggleRow}>
+          <div style={styles.grow}>
+            <div><strong>{t('customAllowResourcesLabel')}</strong></div>
+            <div style={styles.hint}>{t('customAllowResourcesHint')}</div>
+          </div>
+          <Switch
+            checked={allowResources}
+            disabled={busy}
+            label={t('customAllowResourcesLabel')}
+            onChange={setAllowResources}
           />
         </div>
 

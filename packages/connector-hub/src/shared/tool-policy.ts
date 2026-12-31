@@ -1,9 +1,17 @@
 export const MAX_DISABLED_TOOLS = 256
 export const MAX_TOOL_NAME_LENGTH = 128
 
+export const READ_ONLY_RESOURCE_METHODS: ReadonlySet<string> = new Set([
+  'resources/list',
+  'resources/templates/list',
+  'resources/read',
+])
+
 export interface ConnectorToolPolicy {
   readOnly?: boolean
   disabledTools?: string[]
+  /** When false, hard-block all MCP `resources/*` requests inside the local gateway. Default: true (omitted). */
+  allowResources?: boolean
 }
 
 export interface ToolAnnotations {
@@ -121,15 +129,21 @@ export function normalizeToolPolicy(
   if (!policy) return undefined
   const readOnly = policy.readOnly === true
   const disabledTools = [...new Set(policy.disabledTools ?? [])].sort()
-  if (!readOnly && disabledTools.length === 0) return undefined
+  const allowResources = policy.allowResources === false ? false : undefined
+  if (!readOnly && disabledTools.length === 0 && allowResources === undefined) return undefined
   return {
     ...(readOnly ? { readOnly: true } : {}),
     ...(disabledTools.length > 0 ? { disabledTools } : {}),
+    ...(allowResources === false ? { allowResources: false } : {}),
   }
 }
 
 export function hasActiveToolPolicy(policy: ConnectorToolPolicy | null | undefined): boolean {
-  return Boolean(policy?.readOnly === true || (policy?.disabledTools && policy.disabledTools.length > 0))
+  return Boolean(
+    policy?.readOnly === true
+    || (policy?.disabledTools && policy.disabledTools.length > 0)
+    || policy?.allowResources === false,
+  )
 }
 
 export function validateToolPolicy(
@@ -140,12 +154,15 @@ export function validateToolPolicy(
   if (value === undefined) return undefined
   if (!isRecord(value)) throw createError(`${path} must be an object`)
   for (const key of Object.keys(value)) {
-    if (key !== 'readOnly' && key !== 'disabledTools') {
+    if (key !== 'readOnly' && key !== 'disabledTools' && key !== 'allowResources') {
       throw createError(`${path} contains an unsupported field: ${key}`)
     }
   }
   if (value.readOnly !== undefined && typeof value.readOnly !== 'boolean') {
     throw createError(`${path}.readOnly must be a boolean`)
+  }
+  if (value.allowResources !== undefined && typeof value.allowResources !== 'boolean') {
+    throw createError(`${path}.allowResources must be a boolean`)
   }
   let disabledTools: string[] | undefined
   if (value.disabledTools !== undefined) {
@@ -163,6 +180,7 @@ export function validateToolPolicy(
   return normalizeToolPolicy({
     readOnly: value.readOnly as boolean | undefined,
     disabledTools,
+    allowResources: value.allowResources as boolean | undefined,
   })
 }
 

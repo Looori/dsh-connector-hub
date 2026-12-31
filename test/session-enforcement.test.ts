@@ -391,6 +391,147 @@ describe('SessionConnectorEnforcer with real DSH ToolRuntime (0.2.1-rc.5)', () =
     const disk = await sessionStore.read()
     expect(disk.sessions['live-parent']?.disabledConnectors).toEqual(['alpha'])
   })
+
+  it('guards shared dsh-mcp-resources tools by exec.arguments.server without restricting them from enabled or manual servers', async () => {
+    const h = await createRealToolHarness()
+    h.registerMcpTool('alpha', 'ping')
+    h.registerMcpTool('beta', 'search')
+    const resourceCalls: Array<{ tool: string, server: string }> = []
+    for (const toolName of ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']) {
+      h.rootTools.register(defineContentToolFixture({
+        name: toolName,
+        description: toolName,
+        parameters: {
+          server: { type: 'string', required: true },
+          uri: { type: 'string' },
+          cursor: { type: 'string' },
+        },
+        execute: async (args: { server: string }) => {
+          resourceCalls.push({ tool: toolName, server: args.server })
+          return [{ type: 'text', text: `${toolName}:${args.server}:ok` }]
+        },
+      }))
+    }
+
+    const s1 = await h.spawnAgent('sess-res-1')
+    const s2 = await h.spawnAgent('sess-res-2')
+    await h.sessionStore.setConnectorEnabled('sess-res-1', 'alpha', false)
+    h.enforcer.syncAll()
+
+    // Shared resource tools must remain visible in schemas (never passed to tools.restrict()).
+    const s1Schemas = h.rootTools.schemas(s1.agent as never).map(s => s.name)
+    expect(s1Schemas).toContain('list_mcp_resources')
+    expect(s1Schemas).toContain('list_mcp_resource_templates')
+    expect(s1Schemas).toContain('read_mcp_resource')
+    expect(s1Schemas).not.toContain('mcp__alpha__ping')
+
+    // All three shared tools must be blocked for disabled connector `alpha` in sess-res-1.
+    for (const toolName of ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']) {
+      const blocked = await h.rootTools.execute({
+        callId: `res-block-${toolName}` as never,
+        name: toolName,
+        arguments: { server: 'alpha', ...(toolName === 'read_mcp_resource' ? { uri: 'doc://secret' } : {}) },
+        agent: s1.agent as never,
+        signal: new AbortController().signal,
+      })
+      expect(blocked.isError).toBe(true)
+      expect(JSON.stringify(blocked)).toContain('Connector \\"alpha\\" is disabled for this session')
+    }
+
+    // Enabled connector `beta` and unmanaged manual server keep working in sess-res-1.
+    const okBeta = await h.rootTools.execute({
+      callId: 'res-beta' as never,
+      name: 'read_mcp_resource',
+      arguments: { server: 'beta', uri: 'doc://public' },
+      agent: s1.agent as never,
+      signal: new AbortController().signal,
+    })
+    expect(okBeta.isError).toBe(false)
+
+    const okManual = await h.rootTools.execute({
+      callId: 'res-manual' as never,
+      name: 'list_mcp_resources',
+      arguments: { server: 'manual-cordis' },
+      agent: s1.agent as never,
+      signal: new AbortController().signal,
+    })
+    expect(okManual.isError).toBe(false)
+
+    // Session 2 (no restrictions) can still read alpha resources.
+    const okAlphaInS2 = await h.rootTools.execute({
+      callId: 'res-alpha-s2' as never,
+      name: 'read_mcp_resource',
+      arguments: { server: 'alpha', uri: 'doc://ok' },
+      agent: s2.agent as never,
+      signal: new AbortController().signal,
+    })
+    expect(okAlphaInS2.isError).toBe(false)
+
+    // Malformed / padded / control-char arguments fail closed when session has disabled connectors.
+    for (const badArgs of [null, undefined, [], {}, { server: 123 }]) {
+      const denied = await h.rootTools.execute({
+        callId: 'res-bad' as never,
+        name: 'read_mcp_resource',
+        arguments: badArgs as never,
+        agent: s1.agent as never,
+        signal: new AbortController().signal,
+      })
+      expect(denied.isError).toBe(true)
+    }
+    for (const badStringArgs of [{ server: '' }, { server: ' alpha ' }, { server: 'alpha\n' }]) {
+      const denied = await h.rootTools.execute({
+        callId: 'res-bad-str' as never,
+        name: 'read_mcp_resource',
+        arguments: badStringArgs as never,
+        agent: s1.agent as never,
+        signal: new AbortController().signal,
+      })
+      expect(denied.isError).toBe(true)
+      expect(JSON.stringify(denied)).toContain('invalid server argument')
+    }
+
+    // Also verify guard() directly handles malformed/null-prototype/prototype-polluted objects fail-closed.
+    let capturedGuard!: (exec: { name: string, arguments?: unknown }) => string | undefined
+    const mockAgent: SessionAgentLike = {
+      id: 'sess-direct-guard',
+      ctx: {
+        tools: {
+          getAll: () => [],
+          restrict: () => () => {},
+          guard: cb => { capturedGuard = cb; return () => {} },
+        },
+      },
+    }
+    await h.sessionStore.setConnectorEnabled('sess-direct-guard', 'alpha', false)
+    await h.enforcer.onAgentCreated(mockAgent, 'startup')
+    const protoPolluted = Object.create({ server: 'beta' })
+    const nullProtoDisabled = Object.assign(Object.create(null), { server: 'alpha' })
+    expect(capturedGuard({ name: 'read_mcp_resource', arguments: null })).toContain('invalid server argument')
+    expect(capturedGuard({ name: 'read_mcp_resource', arguments: { server: 123 } })).toContain('invalid server argument')
+    expect(capturedGuard({ name: 'read_mcp_resource', arguments: protoPolluted })).toContain('invalid server argument')
+    expect(capturedGuard({ name: 'read_mcp_resource', arguments: nullProtoDisabled })).toBe(
+      'Connector "alpha" is disabled for this session',
+    )
+
+    // Sibling Host process disabling `beta` blocks the very next read_mcp_resource synchronously.
+    const peerStore = new SessionPolicyStore(dirname(dirname(h.sessionStore.filePath)))
+    await peerStore.setConnectorEnabled('sess-res-1', 'beta', false)
+    const blockedBetaSync = await h.rootTools.execute({
+      callId: 'res-beta-sync' as never,
+      name: 'read_mcp_resource',
+      arguments: { server: 'beta', uri: 'doc://after-peer' },
+      agent: s1.agent as never,
+      signal: new AbortController().signal,
+    })
+    expect(blockedBetaSync.isError).toBe(true)
+    expect(JSON.stringify(blockedBetaSync)).toContain('Connector \\"beta\\" is disabled for this session')
+
+    expect(resourceCalls).toEqual([
+      { tool: 'read_mcp_resource', server: 'beta' },
+      { tool: 'list_mcp_resources', server: 'manual-cordis' },
+      { tool: 'read_mcp_resource', server: 'alpha' },
+    ])
+  })
 })
 
 const dshBinEnv = process.env.DSH_BIN?.trim()
@@ -957,5 +1098,63 @@ describe.skipIf(!hasNextDsh)('real DSH 0.3.x compatibility & ToolsService integr
     expect(root.tools!.getAll(agentDisabled).map(t => t.name)).toEqual(['run_code'])
     expect(ptc.bindings(agentDisabled).map(b => b.name)).not.toContain('mcp__alpha__load_tools')
     expect(ptc.bindings(agentPtcEnabled).map(b => b.name)).toContain('mcp__alpha__load_tools')
+
+    // Verify read_mcp_resource remains in PTC bindings and is guarded by ToolsService.checkGuards on DSH 0.3.x/0.4.x.
+    const defineTool = (
+      toolsMod.defineTool ?? (toolsMod.default as { defineTool?: unknown } | undefined)?.defineTool
+    ) as (def: Record<string, unknown>) => unknown
+    const resourceCalls: string[] = []
+    ;(root.tools as unknown as { register: (tool: unknown) => () => void }).register(defineTool({
+      name: 'read_mcp_resource',
+      description: 'Read resource',
+      parameters: {
+        server: { type: 'string', required: true },
+        uri: { type: 'string', required: true },
+      },
+      output: {
+        schema: { type: 'string' },
+        render: (_args: unknown, value: unknown) => [{ type: 'text', text: String(value) }],
+      },
+      execute: async (args: { server: string; uri: string }) => {
+        resourceCalls.push(`${args.server}:${args.uri}`)
+        return `ok:${args.server}`
+      },
+    }))
+    expect(ptc.bindings(agentDisabled).map(b => b.name)).toContain('read_mcp_resource')
+    expect(ptc.bindings(agentPtcEnabled).map(b => b.name)).toContain('read_mcp_resource')
+    const guardTools = root.tools as unknown as {
+      checkGuards: (exec: { name: string; arguments: unknown; agent: unknown }) => { reason: string } | undefined
+    }
+    expect(guardTools.checkGuards({
+      name: 'read_mcp_resource',
+      arguments: { server: 'alpha', uri: 'doc://ptc' },
+      agent: agentDisabled,
+    })).toEqual({ reason: 'Connector "alpha" is disabled for this session' })
+    expect(guardTools.checkGuards({
+      name: 'read_mcp_resource',
+      arguments: { server: 'alpha', uri: 'doc://ptc' },
+      agent: agentPtcEnabled,
+    })).toBeUndefined()
+
+    // Switch back to NativeToolRegistry and verify full execute() pipeline guarding as well.
+    disposePtc()
+    const unsetNative2 = root.tools!.setRoot(new NativeToolRegistry())
+    cleanups.push(() => unsetNative2())
+    const blockedRes = await root.tools!.execute({
+      calls: [{ id: 'mr1', name: 'read_mcp_resource', arguments: '{"server":"alpha","uri":"doc://1"}' }],
+      agent: agentDisabled,
+      signal: new AbortController().signal,
+    })
+    expect(blockedRes.results[0].result.isError).toBe(true)
+    expect((blockedRes.results[0].result as { error?: { message?: string } }).error?.message).toBe(
+      'Connector "alpha" is disabled for this session',
+    )
+    const allowedRes = await root.tools!.execute({
+      calls: [{ id: 'mr2', name: 'read_mcp_resource', arguments: '{"server":"alpha","uri":"doc://1"}' }],
+      agent: agentPtcEnabled,
+      signal: new AbortController().signal,
+    })
+    expect(allowedRes.results[0].result.isError).toBeFalsy()
+    expect(resourceCalls).toEqual(['alpha:doc://1'])
   })
 })

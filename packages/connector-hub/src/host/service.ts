@@ -245,6 +245,8 @@ export class ConnectorHubService {
         throw new ConnectorHubError('API Key must not be provided for auth type "none"')
       }
       const readOnly = input.readOnly !== false
+      const allowResources = input.allowResources === true
+      const initialPolicy = normalizeToolPolicy({ readOnly, allowResources })
 
       const config = await this.sync()
       if (getStoredConnector(config.connectors, input.id)) {
@@ -263,7 +265,7 @@ export class ConnectorHubService {
         auth: buildStoredCustomAuth(authInput),
         enabled: true,
         addedAt: this.now().toISOString(),
-        ...(readOnly ? { toolPolicy: { readOnly: true } } : {}),
+        ...(initialPolicy === undefined ? {} : { toolPolicy: initialPolicy }),
       }
 
       const probe = authInput.type === 'api-key'
@@ -518,6 +520,7 @@ export class ConnectorHubService {
 
   setToolPolicy(id: string, input: ConnectorToolPolicy): Promise<ConnectorView> {
     return this.serialize(async () => {
+      const hasExplicitAllowResources = Object.hasOwn(input, 'allowResources') && input.allowResources !== undefined
       const normalized = validateToolPolicy(input, 'toolPolicy', message => new ConnectorHubError(message))
       const config = await this.sync()
       const existing = getStoredConnector(config.connectors, id)
@@ -527,8 +530,16 @@ export class ConnectorHubService {
         const next = await this.store.update(draft => {
           const target = getStoredConnector(draft.connectors, id)
           if (!target) throw new ConnectorHubError('Connector is not added', 404)
-          if (normalized === undefined) delete target.toolPolicy
-          else target.toolPolicy = structuredClone(normalized)
+          // Preserve existing fail-closed allowResources: false when a caller omits allowResources.
+          const merged = normalizeToolPolicy({
+            readOnly: normalized?.readOnly,
+            disabledTools: normalized?.disabledTools,
+            allowResources: hasExplicitAllowResources
+              ? input.allowResources
+              : target.toolPolicy?.allowResources,
+          })
+          if (merged === undefined) delete target.toolPolicy
+          else target.toolPolicy = structuredClone(merged)
         })
         const connector = getStoredConnector(next.connectors, id)
         if (!connector) throw new ConnectorHubError('Connector is not added', 404)
